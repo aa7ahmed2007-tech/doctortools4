@@ -38,7 +38,10 @@ service cloud.firestore {
     }
 
     function isAdmin() {
-      return isVerified() && request.auth.token.email == 'fox.tech7777@gmail.com';
+      return isVerified() && (
+        request.auth.token.email == 'fox.tech7777@gmail.com' ||
+        request.auth.token.email == 'aa7ahmed.2007@gmail.com'
+      );
     }
 
     function isOwnerOrAdmin(userId) {
@@ -166,12 +169,15 @@ service cloud.firestore {
 
       // Business Profile Document
       match /profile/businessProfile {
-        allow get: if isValidId(userId) && isOwnerOrAdmin(userId) && (resource == null || existing().ownerId == userId);
+        allow get: if isValidId(userId) && (
+          (isAdmin() && userId == 'main_store') ||
+          (isOwnerOrAdmin(userId) && (resource == null || existing().get('ownerId', userId) == userId))
+        );
         allow create: if isValidId(userId) && isVerifiedOwnerOrAdmin(userId) && isValidBusinessProfile(incoming(), userId);
         allow update: if isValidId(userId) && isVerifiedOwnerOrAdmin(userId)
           && isValidBusinessProfile(incoming(), userId)
-          && incoming().ownerId == existing().ownerId
-          && incoming().createdAt == existing().createdAt
+          && incoming().ownerId == existing().get('ownerId', userId)
+          && ((isAdmin() && !('createdAt' in existing())) || incoming().createdAt == existing().createdAt)
           && (
             isAdmin() ||
             incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'address', 'description', 'logo', 'updatedAt'])
@@ -180,119 +186,161 @@ service cloud.firestore {
 
       // Categories Subcollection
       match /categories/{categoryId} {
-        allow get: if isValidId(userId) && isValidId(categoryId) && isOwnerOrAdmin(userId) && (resource == null || existing().ownerId == userId);
-        allow list: if isValidId(userId) && isOwnerOrAdmin(userId) && resource.data.ownerId == userId;
+        allow get: if isValidId(userId) && isValidId(categoryId) && (
+          (isAdmin() && userId == 'main_store') ||
+          (isOwnerOrAdmin(userId) && (resource == null || existing().ownerId == userId))
+        );
+        allow list: if isValidId(userId) && (
+          (isAdmin() && userId == 'main_store') ||
+          (isOwnerOrAdmin(userId) && resource.data.ownerId == userId)
+        );
         allow create: if isValidId(userId) && isValidId(categoryId) && isVerifiedOwnerOrAdmin(userId) && isValidCategory(incoming(), userId);
         allow update: if isValidId(userId) && isValidId(categoryId) && isVerifiedOwnerOrAdmin(userId)
           && isValidCategory(incoming(), userId)
-          && incoming().ownerId == existing().ownerId
-          && incoming().createdAt == existing().createdAt
+          && incoming().ownerId == existing().get('ownerId', userId)
+          && ((isAdmin() && !('createdAt' in existing())) || incoming().createdAt == existing().createdAt)
           && (
             isAdmin() ||
             incoming().diff(existing()).affectedKeys().hasOnly(['name', 'updatedAt'])
           );
-        allow delete: if isValidId(userId) && isValidId(categoryId) && isVerifiedOwnerOrAdmin(userId) && existing().ownerId == userId;
+        allow delete: if isValidId(userId) && isValidId(categoryId) && isVerifiedOwnerOrAdmin(userId) && existing().get('ownerId', userId) == userId;
       }
 
       // Inventory Subcollection
       match /inventory/{itemId} {
-        allow get: if isValidId(userId) && isValidId(itemId) && isOwnerOrAdmin(userId) && (resource == null || existing().ownerId == userId);
-        allow list: if isValidId(userId) && isOwnerOrAdmin(userId) && resource.data.ownerId == userId;
+        allow get: if isValidId(userId) && isValidId(itemId) && (
+          (isAdmin() && userId == 'main_store') ||
+          (isOwnerOrAdmin(userId) && (resource == null || existing().ownerId == userId))
+        );
+        allow list: if isValidId(userId) && (
+          (isAdmin() && userId == 'main_store') ||
+          (isOwnerOrAdmin(userId) && resource.data.ownerId == userId)
+        );
         allow create: if isValidId(userId) && isValidId(itemId) && isVerifiedOwnerOrAdmin(userId) && isValidInventoryItem(incoming(), userId);
         allow update: if isValidId(userId) && isValidId(itemId) && isVerifiedOwnerOrAdmin(userId)
           && isValidInventoryItem(incoming(), userId)
-          && incoming().ownerId == existing().ownerId
-          && incoming().createdAt == existing().createdAt
+          && incoming().ownerId == existing().get('ownerId', userId)
+          && ((isAdmin() && !('createdAt' in existing())) || incoming().createdAt == existing().createdAt)
           && (
             isAdmin() ||
             incoming().diff(existing()).affectedKeys().hasOnly(['quantity', 'updatedAt']) ||
             incoming().diff(existing()).affectedKeys().hasOnly(['quantity', 'purchasePrice', 'updatedAt']) ||
             incoming().diff(existing()).affectedKeys().hasOnly(['code', 'name', 'brand', 'compatibleCars', 'category', 'storageLocation', 'quantity', 'purchasePrice', 'sellPrice', 'updatedAt'])
           );
-        allow delete: if isValidId(userId) && isValidId(itemId) && isVerifiedOwnerOrAdmin(userId) && existing().ownerId == userId;
+        allow delete: if isValidId(userId) && isValidId(itemId) && isVerifiedOwnerOrAdmin(userId) && existing().get('ownerId', userId) == userId;
       }
 
       // Customers Subcollection
       match /customers/{customerId} {
-        allow get: if isValidId(userId) && isValidId(customerId) && isOwnerOrAdmin(userId) && (resource == null || existing().ownerId == userId);
-        allow list: if isValidId(userId) && isOwnerOrAdmin(userId) && resource.data.ownerId == userId;
+        allow get: if isValidId(userId) && isValidId(customerId) && (
+          (isAdmin() && userId == 'main_store') ||
+          (isOwnerOrAdmin(userId) && (resource == null || existing().ownerId == userId))
+        );
+        allow list: if isValidId(userId) && (
+          (isAdmin() && userId == 'main_store') ||
+          (isOwnerOrAdmin(userId) && resource.data.ownerId == userId)
+        );
         allow create: if isValidId(userId) && isValidId(customerId) && isVerifiedOwnerOrAdmin(userId) && isValidCustomer(incoming(), userId);
         allow update: if isValidId(userId) && isValidId(customerId) && isVerifiedOwnerOrAdmin(userId)
           && isValidCustomer(incoming(), userId)
-          && incoming().ownerId == existing().ownerId
-          && incoming().createdAt == existing().createdAt
+          && incoming().ownerId == existing().get('ownerId', userId)
+          && ((isAdmin() && !('createdAt' in existing())) || incoming().createdAt == existing().createdAt)
           && (
             isAdmin() ||
             incoming().diff(existing()).affectedKeys().hasOnly(['balance', 'updatedAt']) ||
             incoming().diff(existing()).affectedKeys().hasOnly(['serialNumber', 'name', 'phone', 'balance', 'updatedAt'])
           );
-        allow delete: if isValidId(userId) && isValidId(customerId) && isVerifiedOwnerOrAdmin(userId) && existing().ownerId == userId;
+        allow delete: if isValidId(userId) && isValidId(customerId) && isVerifiedOwnerOrAdmin(userId) && existing().get('ownerId', userId) == userId;
       }
 
       // Suppliers Subcollection
       match /suppliers/{supplierId} {
-        allow get: if isValidId(userId) && isValidId(supplierId) && isOwnerOrAdmin(userId) && (resource == null || existing().ownerId == userId);
-        allow list: if isValidId(userId) && isOwnerOrAdmin(userId) && resource.data.ownerId == userId;
+        allow get: if isValidId(userId) && isValidId(supplierId) && (
+          (isAdmin() && userId == 'main_store') ||
+          (isOwnerOrAdmin(userId) && (resource == null || existing().ownerId == userId))
+        );
+        allow list: if isValidId(userId) && (
+          (isAdmin() && userId == 'main_store') ||
+          (isOwnerOrAdmin(userId) && resource.data.ownerId == userId)
+        );
         allow create: if isValidId(userId) && isValidId(supplierId) && isVerifiedOwnerOrAdmin(userId) && isValidSupplier(incoming(), userId);
         allow update: if isValidId(userId) && isValidId(supplierId) && isVerifiedOwnerOrAdmin(userId)
           && isValidSupplier(incoming(), userId)
-          && incoming().ownerId == existing().ownerId
-          && incoming().createdAt == existing().createdAt
+          && incoming().ownerId == existing().get('ownerId', userId)
+          && ((isAdmin() && !('createdAt' in existing())) || incoming().createdAt == existing().createdAt)
           && (
             isAdmin() ||
             incoming().diff(existing()).affectedKeys().hasOnly(['balance', 'updatedAt']) ||
             incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'balance', 'updatedAt'])
           );
-        allow delete: if isValidId(userId) && isValidId(supplierId) && isVerifiedOwnerOrAdmin(userId) && existing().ownerId == userId;
+        allow delete: if isValidId(userId) && isValidId(supplierId) && isVerifiedOwnerOrAdmin(userId) && existing().get('ownerId', userId) == userId;
       }
 
       // Invoices Subcollection
       match /invoices/{invoiceId} {
-        allow get: if isValidId(userId) && isValidId(invoiceId) && isOwnerOrAdmin(userId) && (resource == null || existing().ownerId == userId);
-        allow list: if isValidId(userId) && isOwnerOrAdmin(userId) && resource.data.ownerId == userId;
+        allow get: if isValidId(userId) && isValidId(invoiceId) && (
+          (isAdmin() && userId == 'main_store') ||
+          (isOwnerOrAdmin(userId) && (resource == null || existing().ownerId == userId))
+        );
+        allow list: if isValidId(userId) && (
+          (isAdmin() && userId == 'main_store') ||
+          (isOwnerOrAdmin(userId) && resource.data.ownerId == userId)
+        );
         allow create: if isValidId(userId) && isValidId(invoiceId) && isVerifiedOwnerOrAdmin(userId) && isValidInvoice(incoming(), userId);
         allow update: if isValidId(userId) && isValidId(invoiceId) && isVerifiedOwnerOrAdmin(userId)
           && isValidInvoice(incoming(), userId)
-          && incoming().ownerId == existing().ownerId
-          && incoming().createdAt == existing().createdAt
+          && incoming().ownerId == existing().get('ownerId', userId)
+          && ((isAdmin() && !('createdAt' in existing())) || incoming().createdAt == existing().createdAt)
           && (
             isAdmin() ||
             incoming().diff(existing()).affectedKeys().hasOnly(['invoiceNumber', 'date', 'customerId', 'items', 'total', 'paid', 'discountType', 'discountValue', 'isQuote', 'customCustomerName', 'updatedAt'])
           );
-        allow delete: if isValidId(userId) && isValidId(invoiceId) && isVerifiedOwnerOrAdmin(userId) && existing().ownerId == userId;
+        allow delete: if isValidId(userId) && isValidId(invoiceId) && isVerifiedOwnerOrAdmin(userId) && existing().get('ownerId', userId) == userId;
       }
 
       // Purchases Subcollection
       match /purchases/{purchaseId} {
-        allow get: if isValidId(userId) && isValidId(purchaseId) && isOwnerOrAdmin(userId) && (resource == null || existing().ownerId == userId);
-        allow list: if isValidId(userId) && isOwnerOrAdmin(userId) && resource.data.ownerId == userId;
+        allow get: if isValidId(userId) && isValidId(purchaseId) && (
+          (isAdmin() && userId == 'main_store') ||
+          (isOwnerOrAdmin(userId) && (resource == null || existing().ownerId == userId))
+        );
+        allow list: if isValidId(userId) && (
+          (isAdmin() && userId == 'main_store') ||
+          (isOwnerOrAdmin(userId) && resource.data.ownerId == userId)
+        );
         allow create: if isValidId(userId) && isValidId(purchaseId) && isVerifiedOwnerOrAdmin(userId) && isValidPurchase(incoming(), userId);
         allow update: if isValidId(userId) && isValidId(purchaseId) && isVerifiedOwnerOrAdmin(userId)
           && isValidPurchase(incoming(), userId)
-          && incoming().ownerId == existing().ownerId
-          && incoming().createdAt == existing().createdAt
+          && incoming().ownerId == existing().get('ownerId', userId)
+          && ((isAdmin() && !('createdAt' in existing())) || incoming().createdAt == existing().createdAt)
           && (
             isAdmin() ||
             incoming().diff(existing()).affectedKeys().hasOnly(['date', 'supplierId', 'items', 'total', 'paid', 'updatedAt'])
           );
-        allow delete: if isValidId(userId) && isValidId(purchaseId) && isVerifiedOwnerOrAdmin(userId) && existing().ownerId == userId;
+        allow delete: if isValidId(userId) && isValidId(purchaseId) && isVerifiedOwnerOrAdmin(userId) && existing().get('ownerId', userId) == userId;
       }
 
       // Notifications Subcollection
       match /notifications/{notificationId} {
-        allow get: if isValidId(userId) && isValidId(notificationId) && isOwnerOrAdmin(userId) && (resource == null || existing().ownerId == userId);
-        allow list: if isValidId(userId) && isOwnerOrAdmin(userId) && resource.data.ownerId == userId;
+        allow get: if isValidId(userId) && isValidId(notificationId) && (
+          (isAdmin() && userId == 'main_store') ||
+          (isOwnerOrAdmin(userId) && (resource == null || existing().ownerId == userId))
+        );
+        allow list: if isValidId(userId) && (
+          (isAdmin() && userId == 'main_store') ||
+          (isOwnerOrAdmin(userId) && resource.data.ownerId == userId)
+        );
         allow create: if isValidId(userId) && isValidId(notificationId) && isVerifiedOwnerOrAdmin(userId) && isValidNotification(incoming(), userId);
         allow update: if isValidId(userId) && isValidId(notificationId) && isVerifiedOwnerOrAdmin(userId)
           && isValidNotification(incoming(), userId)
-          && incoming().ownerId == existing().ownerId
-          && incoming().createdAt == existing().createdAt
+          && incoming().ownerId == existing().get('ownerId', userId)
+          && ((isAdmin() && !('createdAt' in existing())) || incoming().createdAt == existing().createdAt)
           && (
             isAdmin() ||
             incoming().diff(existing()).affectedKeys().hasOnly(['read', 'updatedAt']) ||
             incoming().diff(existing()).affectedKeys().hasOnly(['message', 'date', 'read', 'updatedAt'])
           );
-        allow delete: if isValidId(userId) && isValidId(notificationId) && isVerifiedOwnerOrAdmin(userId) && existing().ownerId == userId;
+        allow delete: if isValidId(userId) && isValidId(notificationId) && isVerifiedOwnerOrAdmin(userId) && existing().get('ownerId', userId) == userId;
       }
     }
   }

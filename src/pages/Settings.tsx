@@ -412,12 +412,12 @@ export default function Settings({ initialTab = 'profile' }: { initialTab?: Sett
                     <div className="flex items-center gap-2 flex-wrap">
                       <ShieldCheck className="w-5 h-5 text-[#0B7A55] dark:text-emerald-400 shrink-0" />
                       <h4 className="font-extrabold text-base text-[#0A041A] dark:text-[#F4F7FF]">
-                        قاعدة البيانات السحابية نشطة وتعمل تلقائياً
+                        قاعدة بيانات المتجر الموحدة نشطة وتعمل تلقائياً
                       </h4>
                     </div>
 
                     <p className="text-xs text-[#47516B] dark:text-[#A1ABCA] leading-relaxed">
-                      جميع الأصناف والفواتير والعملاء والموردين محفوظة ومؤمّنة تلقائياً على حسابك ({firebaseUser?.email || 'حسابك'}) وتتزامن فوراً بين جميع أجهزتك.
+                      جميع الأصناف والفواتير والعملاء والموردين محفوظة في قاعدة بيانات المتجر الموحدة وتتزامن لحظياً وتلقائياً بين جميع الأجهزة ({firebaseUser?.email || 'متصل'}).
                       {lastSyncTime && (
                         <span className="block mt-1 font-bold text-[#0A041A] dark:text-[#F4F7FF] tabular-nums">
                           آخر تحديث مؤكد: <span dir="ltr">{lastSyncTime.toLocaleString('ar-EG')}</span>

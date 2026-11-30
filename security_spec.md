@@ -1,10 +1,11 @@
 # Security Specification for Doctor Tools
 
 ## 1. Data Invariants
-- All business records are isolated per authenticated user under `/users/{userId}/*`, where `ownerId == userId == request.auth.uid` (with verified bootstrapped admin override for `fox.tech7777@gmail.com`).
+- Shared store data lives under `/users/main_store/*` (`ownerId == 'main_store'`) and is strictly accessible only to verified store admin accounts (`fox.tech7777@gmail.com` and `aa7ahmed.2007@gmail.com`, both requiring `request.auth.token.email_verified == true`).
+- Any other authenticated user's records are strictly isolated under `/users/{userId}/*`, where `ownerId == userId == request.auth.uid`.
 - All write operations require a signed-in user with a verified email (`request.auth != null && request.auth.token.email_verified == true`).
-- Read operations on PII and business records (`customers`, `suppliers`, `invoices`, `purchases`, `profile`) are strictly restricted to the owner (`request.auth.uid == userId`) or verified admin.
-- List queries require `resource.data.ownerId == userId` so Firestore enforces query-level ownership filtering (`where('ownerId', '==', uid)`).
+- Read operations on PII and business records (`customers`, `suppliers`, `invoices`, `purchases`, `profile`) are strictly restricted to the owner (`request.auth.uid == userId`) or verified store admins.
+- List queries require `resource.data.ownerId == userId` so Firestore enforces query-level ownership filtering (`where('ownerId', '==', workspaceId)`).
 - Every entity enforces strict `hasAll([...]) && hasOnly([...])` key allowlists, explicit optional field presence checks, bounded string lengths, bounded list sizes (`<= 500`), and immutable `ownerId` and `createdAt` fields.
 - Document IDs in single-document operations (`get`, `create`, `update`, `delete`) must satisfy `isValidId(id)` (`<= 128` chars matching `^[a-zA-Z0-9_\-]+$`).
 

@@ -75,18 +75,35 @@ const loadStorage = <T,>(key: string, fallback: T): T => {
   }
 };
 
-function mergeLocalSources<T extends { id: string; updatedAt?: number }>(
-  stateList: T[],
-  storageKey: string
+const SHARED_STORE_ID = 'main_store';
+const STORE_ADMIN_EMAILS = new Set([
+  'fox.tech7777@gmail.com',
+  'aa7ahmed.2007@gmail.com',
+]);
+
+const buildUserSubcollectionQuery = (
+  workspaceId: string,
+  subcollectionName: string,
+  isSharedStoreAdmin: boolean
+) => {
+  const colRef = collection(db, 'users', workspaceId, subcollectionName);
+  if (isSharedStoreAdmin && workspaceId === SHARED_STORE_ID) {
+    return colRef;
+  }
+  return query(colRef, where('ownerId', '==', workspaceId));
+};
+
+function mergeByIdNewest<T extends { id: string; updatedAt?: number }>(
+  primary: T[],
+  secondary: T[]
 ): T[] {
-  const storedList = loadStorage<T[]>(storageKey, []);
   const map = new Map<string, T>();
-  storedList.forEach((item) => {
+  secondary.forEach((item) => {
     if (item && typeof item.id === 'string' && item.id) {
       map.set(item.id, item);
     }
   });
-  stateList.forEach((item) => {
+  primary.forEach((item) => {
     if (item && typeof item.id === 'string' && item.id) {
       const existing = map.get(item.id);
       if (!existing || (item.updatedAt || 0) >= (existing.updatedAt || 0)) {
@@ -95,6 +112,14 @@ function mergeLocalSources<T extends { id: string; updatedAt?: number }>(
     }
   });
   return Array.from(map.values());
+}
+
+function mergeLocalSources<T extends { id: string; updatedAt?: number }>(
+  stateList: T[],
+  storageKey: string
+): T[] {
+  const storedList = loadStorage<T[]>(storageKey, []);
+  return mergeByIdNewest(stateList, storedList);
 }
 
 const saveStorageDebounced = (() => {
@@ -417,7 +442,14 @@ const AppDataContext = createContext<AppDataContextType | undefined>(undefined);
 
 export function AppDataProvider({ children }: { children: ReactNode }) {
   const { firebaseUser, authReady } = useAuth();
-  const uid = firebaseUser?.uid ?? null;
+  const personalUid = firebaseUser?.uid ?? null;
+  const isStoreAdmin = Boolean(
+    firebaseUser?.emailVerified &&
+      firebaseUser.email &&
+      STORE_ADMIN_EMAILS.has(firebaseUser.email.toLowerCase())
+  );
+  const uid = isStoreAdmin ? SHARED_STORE_ID : personalUid;
+  const syncSessionKey = uid ? `${uid}:${personalUid || ''}` : null;
   const canUseCloud = authReady && Boolean(uid);
   const [syncStatus, setSyncStatus] = useState<'synced' | 'syncing' | 'error'>('synced');
   const [lastSyncTime, setLastSyncTime] = useState<Date | null>(null);
@@ -425,8 +457,8 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
   const [cloudStats, setCloudStats] = useState<CloudSyncStats | null>(null);
   const cloudStatsRef = useRef<CloudSyncStats | null>(null);
   cloudStatsRef.current = cloudStats;
-  const [syncedUid, setSyncedUid] = useState<string | null>(null);
-  const initialSyncedUidRef = useRef<string | null>(null);
+  const [syncedSessionKey, setSyncedSessionKey] = useState<string | null>(null);
+  const initialSyncedSessionRef = useRef<string | null>(null);
   const isRestoringRef = useRef(false);
   const isSyncingRef = useRef(false);
 
@@ -573,20 +605,103 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
       const current = latestStateRef.current;
 
       // Snapshot ALL local data UPFRONT before any async Firestore read
-      const localInvRaw = mergeLocalSources<InventoryItem>(current.inventory, 'doctor_tools_inventory');
-      const localCustRaw = mergeLocalSources<Customer>(current.customers, 'doctor_tools_customers');
-      const localSupRaw = mergeLocalSources<Supplier>(current.suppliers, 'doctor_tools_suppliers');
-      const localInvsRaw = mergeLocalSources<Invoice>(current.invoices, 'doctor_tools_invoices');
-      const localPurRaw = mergeLocalSources<PurchaseOrder>(current.purchases, 'doctor_tools_purchases');
-      const localNotifsRaw = mergeLocalSources<AppNotification>(
+      let localInvRaw = mergeLocalSources<InventoryItem>(current.inventory, 'doctor_tools_inventory');
+      let localCustRaw = mergeLocalSources<Customer>(current.customers, 'doctor_tools_customers');
+      let localSupRaw = mergeLocalSources<Supplier>(current.suppliers, 'doctor_tools_suppliers');
+      let localInvsRaw = mergeLocalSources<Invoice>(current.invoices, 'doctor_tools_invoices');
+      let localPurRaw = mergeLocalSources<PurchaseOrder>(current.purchases, 'doctor_tools_purchases');
+      let localNotifsRaw = mergeLocalSources<AppNotification>(
         current.notifications.filter((n) => !String(n.id || '').startsWith('low-stock-')),
         'doctor_tools_notifications'
       ).filter((n) => !String(n.id || '').startsWith('low-stock-'));
 
       const storedCatNames = loadStorage<string[]>('doctor_tools_categories', []);
-      const localCatNames = Array.from(new Set([...current.categories, ...storedCatNames].map((c) => c.trim()).filter(Boolean)));
-      const localCatDocsRaw = mergeLocalSources<Category>(current.categoriesDocs, 'doctor_tools_categories_docs');
-      const localProfileSnapshot = current.businessProfile;
+      let localCatNames = Array.from(new Set([...current.categories, ...storedCatNames].map((c) => c.trim()).filter(Boolean)));
+      let localCatDocsRaw = mergeLocalSources<Category>(current.categoriesDocs, 'doctor_tools_categories_docs');
+      let localProfileSnapshot = current.businessProfile;
+
+      // Auto-migrate any data previously saved under this admin's personal UID into the unified shared main_store workspace
+      if (isStoreAdmin && personalUid && personalUid !== SHARED_STORE_ID) {
+        try {
+          const [
+            pProfileSnap,
+            pCatSnap,
+            pInvSnap,
+            pCustSnap,
+            pSupSnap,
+            pInvsSnap,
+            pPurSnap,
+            pNotifSnap,
+          ] = await Promise.all([
+            getDoc(doc(db, 'users', personalUid, 'profile', 'businessProfile')),
+            getDocs(query(collection(db, 'users', personalUid, 'categories'), where('ownerId', '==', personalUid))),
+            getDocs(query(collection(db, 'users', personalUid, 'inventory'), where('ownerId', '==', personalUid))),
+            getDocs(query(collection(db, 'users', personalUid, 'customers'), where('ownerId', '==', personalUid))),
+            getDocs(query(collection(db, 'users', personalUid, 'suppliers'), where('ownerId', '==', personalUid))),
+            getDocs(query(collection(db, 'users', personalUid, 'invoices'), where('ownerId', '==', personalUid))),
+            getDocs(query(collection(db, 'users', personalUid, 'purchases'), where('ownerId', '==', personalUid))),
+            getDocs(query(collection(db, 'users', personalUid, 'notifications'), where('ownerId', '==', personalUid))),
+          ]);
+
+          if (pProfileSnap.exists()) {
+            const pProf = pProfileSnap.data() as BusinessProfile;
+            if (safeTimestamp(pProf.updatedAt, 0) > safeTimestamp(localProfileSnapshot.updatedAt, 0)) {
+              localProfileSnapshot = pProf;
+            }
+          }
+
+          if (!pCatSnap.empty) {
+            const pCatDocs: Category[] = pCatSnap.docs
+              .map((d) => ({
+                id: d.id,
+                name: typeof d.data().name === 'string' ? d.data().name.trim() : '',
+                createdAt: typeof d.data().createdAt === 'number' ? d.data().createdAt : now,
+                updatedAt: typeof d.data().updatedAt === 'number' ? d.data().updatedAt : now,
+              }))
+              .filter((c) => Boolean(c.name));
+            localCatDocsRaw = mergeByIdNewest(localCatDocsRaw, pCatDocs);
+            localCatNames = Array.from(new Set([...localCatNames, ...pCatDocs.map((c) => c.name)]));
+          }
+          if (!pInvSnap.empty) {
+            localInvRaw = mergeByIdNewest(
+              localInvRaw,
+              pInvSnap.docs.map((d) => ({ ...d.data(), id: d.id } as InventoryItem))
+            );
+          }
+          if (!pCustSnap.empty) {
+            localCustRaw = mergeByIdNewest(
+              localCustRaw,
+              pCustSnap.docs.map((d) => ({ ...d.data(), id: d.id } as Customer))
+            );
+          }
+          if (!pSupSnap.empty) {
+            localSupRaw = mergeByIdNewest(
+              localSupRaw,
+              pSupSnap.docs.map((d) => ({ ...d.data(), id: d.id } as Supplier))
+            );
+          }
+          if (!pInvsSnap.empty) {
+            localInvsRaw = mergeByIdNewest(
+              localInvsRaw,
+              pInvsSnap.docs.map((d) => ({ ...d.data(), id: d.id } as Invoice))
+            );
+          }
+          if (!pPurSnap.empty) {
+            localPurRaw = mergeByIdNewest(
+              localPurRaw,
+              pPurSnap.docs.map((d) => ({ ...d.data(), id: d.id } as PurchaseOrder))
+            );
+          }
+          if (!pNotifSnap.empty) {
+            localNotifsRaw = mergeByIdNewest(
+              localNotifsRaw,
+              pNotifSnap.docs.map((d) => ({ ...d.data(), id: d.id } as AppNotification))
+            );
+          }
+        } catch {
+          // Non-fatal: continue reconciling against main_store even if personal workspace is empty
+        }
+      }
 
       // Save an automatic local safety snapshot before cloud reconciliation if there is any real data
       if (
@@ -673,13 +788,13 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
         notifSnap,
       ] = await Promise.all([
         getDoc(doc(db, 'users', uid, 'profile', 'businessProfile')),
-        getDocs(query(collection(db, 'users', uid, 'categories'), where('ownerId', '==', uid))),
-        getDocs(query(collection(db, 'users', uid, 'inventory'), where('ownerId', '==', uid))),
-        getDocs(query(collection(db, 'users', uid, 'customers'), where('ownerId', '==', uid))),
-        getDocs(query(collection(db, 'users', uid, 'suppliers'), where('ownerId', '==', uid))),
-        getDocs(query(collection(db, 'users', uid, 'invoices'), where('ownerId', '==', uid))),
-        getDocs(query(collection(db, 'users', uid, 'purchases'), where('ownerId', '==', uid))),
-        getDocs(query(collection(db, 'users', uid, 'notifications'), where('ownerId', '==', uid))),
+        getDocs(buildUserSubcollectionQuery(uid, 'categories', isStoreAdmin)),
+        getDocs(buildUserSubcollectionQuery(uid, 'inventory', isStoreAdmin)),
+        getDocs(buildUserSubcollectionQuery(uid, 'customers', isStoreAdmin)),
+        getDocs(buildUserSubcollectionQuery(uid, 'suppliers', isStoreAdmin)),
+        getDocs(buildUserSubcollectionQuery(uid, 'invoices', isStoreAdmin)),
+        getDocs(buildUserSubcollectionQuery(uid, 'purchases', isStoreAdmin)),
+        getDocs(buildUserSubcollectionQuery(uid, 'notifications', isStoreAdmin)),
       ]);
 
       const writeOps: Array<(batch: WriteBatch) => void> = [];
@@ -701,9 +816,13 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
           updatedAt: payload.updatedAt,
         };
       } else {
-        const remoteProf = profileSnap.data() as BusinessProfile;
+        const remoteProfRaw = profileSnap.data();
+        const remoteProf = remoteProfRaw as BusinessProfile;
         const localUpdated = safeTimestamp(localProfileSnapshot.updatedAt, 0);
         const remoteUpdated = safeTimestamp(remoteProf.updatedAt, 0);
+        const needsLegacyBackfill =
+          (!remoteProfRaw.ownerId || !remoteProfRaw.createdAt) &&
+          (!remoteProfRaw.ownerId || remoteProfRaw.ownerId === uid);
         if (localUpdated > remoteUpdated) {
           const preservedCreatedAt = safeTimestamp(remoteProf.createdAt, localProfileSnapshot.createdAt || now);
           const payload = sanitizeProfilePayload(uid, localProfileSnapshot, preservedCreatedAt, localUpdated);
@@ -721,21 +840,42 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
                 ? 'نظام متكامل لإدارة قطع غيار السيارات والعدد والأدوات'
                 : remoteProf.description,
           };
+          if (needsLegacyBackfill) {
+            const payload = sanitizeProfilePayload(
+              uid,
+              finalProfile,
+              safeTimestamp(remoteProf.createdAt, now),
+              safeTimestamp(remoteProf.updatedAt, now)
+            );
+            writeOps.push((batch) => batch.set(profileRef, payload));
+          }
         }
       }
 
-      // 2. Categories reconciliation (upload any local categories missing in Firestore)
+      // 2. Categories reconciliation (upload any local categories missing in Firestore & backfill legacy docs)
       const remoteCatsByName = new Map<string, Category>();
       catSnap.docs.forEach((d) => {
         const data = d.data();
         const name = typeof data.name === 'string' ? data.name.trim() : '';
         if (name) {
+          const createdAt = typeof data.createdAt === 'number' && data.createdAt > 0 ? data.createdAt : now;
+          const updatedAt = typeof data.updatedAt === 'number' && data.updatedAt > 0 ? data.updatedAt : now;
           remoteCatsByName.set(name, {
             id: d.id,
             name,
-            createdAt: typeof data.createdAt === 'number' ? data.createdAt : now,
-            updatedAt: typeof data.updatedAt === 'number' ? data.updatedAt : now,
+            createdAt,
+            updatedAt,
           });
+          if ((!data.ownerId || !data.createdAt) && (!data.ownerId || data.ownerId === uid) && isValidFirestoreId(d.id)) {
+            writeOps.push((batch) =>
+              batch.set(doc(db, 'users', uid, 'categories', d.id), {
+                ownerId: uid,
+                name: clampNonEmptyString(name, 100, 'أخرى'),
+                createdAt,
+                updatedAt,
+              })
+            );
+          }
         }
       });
 
@@ -773,7 +913,13 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
       // 3. Inventory reconciliation
       const remoteInvMap = new Map<string, InventoryItem>();
       invSnap.docs.forEach((d) => {
-        remoteInvMap.set(d.id, { ...d.data(), id: d.id } as InventoryItem);
+        const data = d.data();
+        const item = { ...data, id: d.id } as InventoryItem;
+        remoteInvMap.set(d.id, item);
+        if ((!data.ownerId || !data.createdAt) && (!data.ownerId || data.ownerId === uid) && isValidFirestoreId(d.id)) {
+          const payload = sanitizeInventoryPayload(uid, item, item.createdAt || now, item.updatedAt || now);
+          writeOps.push((batch) => batch.set(doc(db, 'users', uid, 'inventory', d.id), payload));
+        }
       });
       for (const item of localInv) {
         const remote = remoteInvMap.get(item.id);
@@ -793,7 +939,13 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
       // 4. Customers reconciliation
       const remoteCustMap = new Map<string, Customer>();
       custSnap.docs.forEach((d) => {
-        remoteCustMap.set(d.id, { ...d.data(), id: d.id } as Customer);
+        const data = d.data();
+        const cust = { ...data, id: d.id } as Customer;
+        remoteCustMap.set(d.id, cust);
+        if ((!data.ownerId || !data.createdAt) && (!data.ownerId || data.ownerId === uid) && isValidFirestoreId(d.id)) {
+          const payload = sanitizeCustomerPayload(uid, cust, cust.serialNumber, cust.createdAt || now, cust.updatedAt || now);
+          writeOps.push((batch) => batch.set(doc(db, 'users', uid, 'customers', d.id), payload));
+        }
       });
       for (const c of localCust) {
         const remote = remoteCustMap.get(c.id);
@@ -813,7 +965,13 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
       // 5. Suppliers reconciliation
       const remoteSupMap = new Map<string, Supplier>();
       supSnap.docs.forEach((d) => {
-        remoteSupMap.set(d.id, { ...d.data(), id: d.id } as Supplier);
+        const data = d.data();
+        const sup = { ...data, id: d.id } as Supplier;
+        remoteSupMap.set(d.id, sup);
+        if ((!data.ownerId || !data.createdAt) && (!data.ownerId || data.ownerId === uid) && isValidFirestoreId(d.id)) {
+          const payload = sanitizeSupplierPayload(uid, sup, sup.createdAt || now, sup.updatedAt || now);
+          writeOps.push((batch) => batch.set(doc(db, 'users', uid, 'suppliers', d.id), payload));
+        }
       });
       for (const s of localSup) {
         const remote = remoteSupMap.get(s.id);
@@ -833,7 +991,13 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
       // 6. Invoices reconciliation
       const remoteInvsMap = new Map<string, Invoice>();
       invsSnap.docs.forEach((d) => {
-        remoteInvsMap.set(d.id, { ...d.data(), id: d.id } as Invoice);
+        const data = d.data();
+        const inv = { ...data, id: d.id } as Invoice;
+        remoteInvsMap.set(d.id, inv);
+        if ((!data.ownerId || !data.createdAt) && (!data.ownerId || data.ownerId === uid) && isValidFirestoreId(d.id)) {
+          const payload = sanitizeInvoicePayload(uid, inv, inv.invoiceNumber, inv.createdAt || now, inv.updatedAt || now);
+          writeOps.push((batch) => batch.set(doc(db, 'users', uid, 'invoices', d.id), payload));
+        }
       });
       for (const inv of localInvs) {
         const remote = remoteInvsMap.get(inv.id);
@@ -855,7 +1019,13 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
       // 7. Purchases reconciliation
       const remotePurMap = new Map<string, PurchaseOrder>();
       purSnap.docs.forEach((d) => {
-        remotePurMap.set(d.id, { ...d.data(), id: d.id } as PurchaseOrder);
+        const data = d.data();
+        const pur = { ...data, id: d.id } as PurchaseOrder;
+        remotePurMap.set(d.id, pur);
+        if ((!data.ownerId || !data.createdAt) && (!data.ownerId || data.ownerId === uid) && isValidFirestoreId(d.id)) {
+          const payload = sanitizePurchasePayload(uid, pur, pur.createdAt || now, pur.updatedAt || now);
+          writeOps.push((batch) => batch.set(doc(db, 'users', uid, 'purchases', d.id), payload));
+        }
       });
       for (const p of localPur) {
         const remote = remotePurMap.get(p.id);
@@ -877,7 +1047,13 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
       // 8. Notifications reconciliation
       const remoteNotifMap = new Map<string, AppNotification>();
       notifSnap.docs.forEach((d) => {
-        remoteNotifMap.set(d.id, { ...d.data(), id: d.id } as AppNotification);
+        const data = d.data();
+        const notif = { ...data, id: d.id } as AppNotification;
+        remoteNotifMap.set(d.id, notif);
+        if ((!data.ownerId || !data.createdAt) && (!data.ownerId || data.ownerId === uid) && isValidFirestoreId(d.id)) {
+          const payload = sanitizeNotificationPayload(uid, notif, notif.createdAt || now, notif.updatedAt || now);
+          writeOps.push((batch) => batch.set(doc(db, 'users', uid, 'notifications', d.id), payload));
+        }
       });
       for (const n of localNotifs) {
         const remote = remoteNotifMap.get(n.id);
@@ -941,7 +1117,7 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
       setSyncStatus('synced');
       setLastSyncTime(verifiedAt);
       setLastSyncError(null);
-      setSyncedUid(uid);
+      setSyncedSessionKey(syncSessionKey);
 
       return {
         success: true,
@@ -962,21 +1138,21 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     } finally {
       isSyncingRef.current = false;
     }
-  }, [canUseCloud, uid]);
+  }, [canUseCloud, isStoreAdmin, personalUid, syncSessionKey, uid]);
 
-  // Initial safe reconciliation once per authenticated user (runs BEFORE live listeners attach)
+  // Initial safe reconciliation once per authenticated session (runs BEFORE live listeners attach)
   useEffect(() => {
-    if (canUseCloud && uid && initialSyncedUidRef.current !== uid) {
-      initialSyncedUidRef.current = uid;
+    if (canUseCloud && syncSessionKey && initialSyncedSessionRef.current !== syncSessionKey) {
+      initialSyncedSessionRef.current = syncSessionKey;
       syncNow();
     }
-    if (!uid) {
-      initialSyncedUidRef.current = null;
-      setSyncedUid(null);
+    if (!syncSessionKey) {
+      initialSyncedSessionRef.current = null;
+      setSyncedSessionKey(null);
       setCloudStats(null);
       setLastSyncError(null);
     }
-  }, [canUseCloud, uid, syncNow]);
+  }, [canUseCloud, syncSessionKey, syncNow]);
 
   // Automatically reconcile any offline changes when internet connection returns
   useEffect(() => {
@@ -988,9 +1164,9 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     return () => window.removeEventListener('online', handleOnline);
   }, [canUseCloud, uid, syncNow]);
 
-  // Firestore Real-Time Live Sync Listeners (ONLY attached AFTER initial safe reconciliation finishes for uid)
+  // Firestore Real-Time Live Sync Listeners (ONLY attached AFTER initial safe reconciliation finishes)
   useEffect(() => {
-    if (!canUseCloud || !uid || syncedUid !== uid) {
+    if (!canUseCloud || !uid || !syncSessionKey || syncedSessionKey !== syncSessionKey) {
       return;
     }
 
@@ -1033,7 +1209,7 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
         setLastSyncError(e.message);
       }),
 
-      onSnapshot(query(collection(db, 'users', uid, 'categories'), where('ownerId', '==', uid)), (snap) => {
+      onSnapshot(buildUserSubcollectionQuery(uid, 'categories', isStoreAdmin), (snap) => {
         if (!active || isRestoringRef.current || isSyncingRef.current) return;
         setSyncStatus('synced');
         setLastSyncError(null);
@@ -1060,7 +1236,7 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
         setLastSyncError(e.message);
       }),
 
-      onSnapshot(query(collection(db, 'users', uid, 'inventory'), where('ownerId', '==', uid)), (snap) => {
+      onSnapshot(buildUserSubcollectionQuery(uid, 'inventory', isStoreAdmin), (snap) => {
         if (!active || isRestoringRef.current || isSyncingRef.current) return;
         setSyncStatus('synced');
         setLastSyncError(null);
@@ -1077,7 +1253,7 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
         setLastSyncError(e.message);
       }),
 
-      onSnapshot(query(collection(db, 'users', uid, 'customers'), where('ownerId', '==', uid)), (snap) => {
+      onSnapshot(buildUserSubcollectionQuery(uid, 'customers', isStoreAdmin), (snap) => {
         if (!active || isRestoringRef.current || isSyncingRef.current) return;
         setSyncStatus('synced');
         setLastSyncError(null);
@@ -1094,7 +1270,7 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
         setLastSyncError(e.message);
       }),
 
-      onSnapshot(query(collection(db, 'users', uid, 'suppliers'), where('ownerId', '==', uid)), (snap) => {
+      onSnapshot(buildUserSubcollectionQuery(uid, 'suppliers', isStoreAdmin), (snap) => {
         if (!active || isRestoringRef.current || isSyncingRef.current) return;
         setSyncStatus('synced');
         setLastSyncError(null);
@@ -1111,7 +1287,7 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
         setLastSyncError(e.message);
       }),
 
-      onSnapshot(query(collection(db, 'users', uid, 'invoices'), where('ownerId', '==', uid)), (snap) => {
+      onSnapshot(buildUserSubcollectionQuery(uid, 'invoices', isStoreAdmin), (snap) => {
         if (!active || isRestoringRef.current || isSyncingRef.current) return;
         setSyncStatus('synced');
         setLastSyncError(null);
@@ -1128,7 +1304,7 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
         setLastSyncError(e.message);
       }),
 
-      onSnapshot(query(collection(db, 'users', uid, 'purchases'), where('ownerId', '==', uid)), (snap) => {
+      onSnapshot(buildUserSubcollectionQuery(uid, 'purchases', isStoreAdmin), (snap) => {
         if (!active || isRestoringRef.current || isSyncingRef.current) return;
         setSyncStatus('synced');
         setLastSyncError(null);
@@ -1145,7 +1321,7 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
         setLastSyncError(e.message);
       }),
 
-      onSnapshot(query(collection(db, 'users', uid, 'notifications'), where('ownerId', '==', uid)), (snap) => {
+      onSnapshot(buildUserSubcollectionQuery(uid, 'notifications', isStoreAdmin), (snap) => {
         if (!active || isRestoringRef.current || isSyncingRef.current) return;
         setSyncStatus('synced');
         setLastSyncError(null);
@@ -1167,7 +1343,7 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
         try { unsub(); } catch {}
       });
     };
-  }, [canUseCloud, syncedUid, uid]);
+  }, [canUseCloud, isStoreAdmin, syncSessionKey, syncedSessionKey, uid]);
 
   const lowStockThreshold = 10;
   const currentNotifications = useMemo(() => {
@@ -2143,7 +2319,7 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
         const writeOps: Array<(batch: WriteBatch) => void> = [];
 
         for (const col of subcollections) {
-          const snap = await getDocs(query(collection(db, 'users', uid, col.name), where('ownerId', '==', uid)));
+          const snap = await getDocs(buildUserSubcollectionQuery(uid, col.name, isStoreAdmin));
           const existingCreatedAt = new Map<string, number>();
           snap.docs.forEach((d) => {
             const ca = d.data()?.createdAt;
@@ -2206,7 +2382,7 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
         counts,
       };
     },
-    [businessProfile, canUseCloud, categoriesDocs, customers, inventory, invoices, notifications, purchases, suppliers, uid]
+    [businessProfile, canUseCloud, categoriesDocs, customers, inventory, invoices, isStoreAdmin, notifications, purchases, suppliers, uid]
   );
 
   const resetAllSystemData = useCallback(
@@ -2288,7 +2464,7 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
 
         const deleteOps: Array<(batch: WriteBatch) => void> = [];
         for (const colName of subcollectionsToClear) {
-          const snap = await getDocs(query(collection(db, 'users', uid, colName), where('ownerId', '==', uid)));
+          const snap = await getDocs(buildUserSubcollectionQuery(uid, colName, isStoreAdmin));
           snap.docs.forEach((d) => {
             deleteOps.push((batch) => batch.delete(d.ref));
           });
@@ -2344,7 +2520,7 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
         cloudError,
       };
     },
-    [canUseCloud, uid]
+    [canUseCloud, isStoreAdmin, uid]
   );
 
   const contextValue = useMemo(() => ({
