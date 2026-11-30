@@ -3,16 +3,12 @@ import { Outlet } from 'react-router-dom';
 import Sidebar from './Sidebar';
 import Header from './Header';
 import BottomNav from './BottomNav';
-import SystemUpdateModal from '../SystemUpdateModal';
 
 export default function Layout() {
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
 
   return (
     <div className="flex h-screen bg-[#F5F8FF] dark:bg-[#090712] print:bg-white text-[#0A041A] dark:text-[#F4F7FF] font-sans overflow-hidden print:overflow-visible print:h-auto print:block transition-colors duration-200" dir="rtl">
-      {/* System Update Announcement Popup */}
-      <SystemUpdateModal />
-
       {/* Mobile overlay */}
       {isMobileMenuOpen && (
         <div 

@@ -1,44 +1,50 @@
-# Security Specification for AutoServ Pro
+# Security Specification for Doctor Tools
 
 ## 1. Data Invariants
-- All business records must belong to a single shared workspace instance identified by `userId` / `ownerId` = `main_store`.
-- Core entity types (Customers, Suppliers, InventoryItems, Invoices, PurchaseOrders, Notifications, Categories) must match specific JSON shapes with type and size validations.
-- Immutability: Once created, fields like `ownerId` and `createdAt` cannot be modified under any circumstances.
-- String keys and IDs must be string-valid, less than 128 characters, and follow regex: `^[a-zA-Z0-9_\-]+$`.
+- All business records are isolated per authenticated user under `/users/{userId}/*`, where `ownerId == userId == request.auth.uid` (with verified bootstrapped admin override for `fox.tech7777@gmail.com`).
+- All write operations require a signed-in user with a verified email (`request.auth != null && request.auth.token.email_verified == true`).
+- Read operations on PII and business records (`customers`, `suppliers`, `invoices`, `purchases`, `profile`) are strictly restricted to the owner (`request.auth.uid == userId`) or verified admin.
+- List queries require `resource.data.ownerId == userId` so Firestore enforces query-level ownership filtering (`where('ownerId', '==', uid)`).
+- Every entity enforces strict `hasAll([...]) && hasOnly([...])` key allowlists, explicit optional field presence checks, bounded string lengths, bounded list sizes (`<= 500`), and immutable `ownerId` and `createdAt` fields.
+- Document IDs in single-document operations (`get`, `create`, `update`, `delete`) must satisfy `isValidId(id)` (`<= 128` chars matching `^[a-zA-Z0-9_\-]+$`).
 
 ## 2. The "Dirty Dozen" Payloads
-These payloads attempt to break Identity, Integrity, and State constraints. They must all be strictly rejected by our rules:
+All 12 payloads below must return `PERMISSION_DENIED`:
 
-1. **Payload 1: Injecting Ghost Fields into Customer Profile (Shadow Update)**
+1. **Unauthenticated Read/List on Inventory**
+   - `auth: null`, `LIST /users/user123/inventory`
+2. **Shadow Field Injection on Customer (`isAdmin: true`)**
    ```json
    {
-     "ownerId": "main_store",
+     "ownerId": "user123",
      "serialNumber": "CUST-1001",
      "name": "Ali Hassan",
      "phone": "0123456789",
      "balance": 150,
-     "createdAt": 1781234567,
-     "updatedAt": 1781234567,
+     "createdAt": 1781234567000,
+     "updatedAt": 1781234567000,
      "isAdmin": true
    }
    ```
-
-2. **Payload 2: Identity Spoofing (Changing ownerId to a foreign tenant)**
+3. **Identity Spoofing (Setting `ownerId` to another user)**
    ```json
    {
-     "ownerId": "attacker_store",
-     "name": "AutoServ Pro Copy",
+     "ownerId": "victim_uid",
+     "name": "Doctor Tools",
      "phone": "0112223334",
      "address": "Cairo, Egypt",
-     "createdAt": 1781234567,
-     "updatedAt": 1781234567
+     "createdAt": 1781234567000,
+     "updatedAt": 1781234567000
    }
    ```
-
-3. **Payload 3: Value Poisoning (Booleans or giant string on numeric purchase price)**
+4. **Cross-User PII Read**
+   - Authenticated as `attacker_uid`, `GET /users/victim_uid/customers/cust1`
+5. **Unverified Email Admin Spoof**
+   - Authenticated with `email: "fox.tech7777@gmail.com"`, `email_verified: false`, `GET /users/victim_uid/customers/cust1`
+6. **Value Poisoning on Inventory (`quantity` string, `purchasePrice` boolean)**
    ```json
    {
-     "ownerId": "main_store",
+     "ownerId": "user123",
      "code": "PART-999",
      "name": "Malicious Part",
      "brand": "Toyota",
@@ -48,93 +54,52 @@ These payloads attempt to break Identity, Integrity, and State constraints. They
      "quantity": "NOT_A_NUMBER",
      "purchasePrice": true,
      "sellPrice": 250,
-     "createdAt": 1781234567,
-     "updatedAt": 1781234567
+     "createdAt": 1781234567000,
+     "updatedAt": 1781234567000
    }
    ```
-
-4. **Payload 4: Resource Poisoning (Giant string as ID)**
-   - Target ID: `ITEM_ID_SPAM_SPAM_SPAM_..._1MB_LONG`
-
-5. **Payload 5: Bypassing Validation in Category Creation (Zero keys/Empty Schema)**
+7. **Resource Poisoning (Oversized/Invalid Document ID)**
+   - `CREATE /users/user123/inventory/<200-char-invalid-id!@#>`
+8. **Empty Schema Bypass on Category Creation**
    ```json
    {}
    ```
-
-6. **Payload 6: Modifying Invariant `ownerId` on Inventory Update**
+9. **Immutable `ownerId` Modification on Inventory Update**
    ```json
    {
-     "ownerId": "hacker_store",
-     "updatedAt": 1781234567
+     "ownerId": "attacker_uid",
+     "updatedAt": 1781234567999
    }
    ```
-
-7. **Payload 7: State Shortcutting (Negative client balance manipulation)**
-   ```json
-   {
-     "ownerId": "main_store",
-     "serialNumber": "CUST-1001",
-     "name": "Ali Hassan",
-     "phone": "0123456789",
-     "balance": -9999999,
-     "createdAt": 1781234567,
-     "updatedAt": 1781234567
-   }
-   ```
-
-8. **Payload 8: Injecting Malicious Script into Category Name**
-   ```json
-   {
-     "ownerId": "main_store",
-     "name": "<script>alert('xss')</script>",
-     "createdAt": 1781234567,
-     "updatedAt": 1781234567
-   }
-   ```
-
-9. **Payload 9: Missing Required Primary Keys on Supplier**
-   ```json
-   {
-     "ownerId": "main_store",
-     "phone": "12345",
-     "balance": 0
-   }
-   ```
-
-10. **Payload 10: Modifying original `createdAt` timestamp**
+10. **Immutable `createdAt` Modification on Supplier Update**
     ```json
     {
       "createdAt": 10000000,
-      "updatedAt": 1781234567
+      "updatedAt": 1781234567999
     }
     ```
-
-10. **Payload 11: Attempting to write a notification with size exceeding threshold**
+11. **Oversized Notification Message (> 500 characters)**
     ```json
     {
-      "ownerId": "main_store",
-      "message": "A VERY LOOOOOOOOOOOONG STRING ... exceeding 500 characters",
+      "ownerId": "user123",
+      "message": "<501+ characters>",
       "date": "2026-06-17T12:00:00Z",
       "read": false,
-      "createdAt": 1781234567,
-      "updatedAt": 1781234567
+      "createdAt": 1781234567000,
+      "updatedAt": 1781234567000
     }
     ```
-
-12. **Payload 12: Injecting non-array items structure into Invoice**
+12. **Non-Array `items` Payload on Invoice**
     ```json
     {
-      "ownerId": "main_store",
+      "ownerId": "user123",
       "invoiceNumber": "INV-1001",
       "date": "2026-06-17T12:00:00Z",
       "customerId": "CUST-1",
       "items": "NOT_AN_ARRAY",
       "total": 100,
       "paid": 100,
-      "createdAt": 1781234567,
-      "updatedAt": 1781234567
+      "createdAt": 1781234567000,
+      "updatedAt": 1781234567000
     }
     ```
-
-## 3. Test Runner Schema
-Our verification tests verify that these operations return `PERMISSION_DENIED` on Firestore.

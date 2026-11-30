@@ -20,6 +20,9 @@ import {
   XCircle,
   RefreshCw,
   ShieldAlert,
+  ShieldCheck,
+  Cloud,
+  CloudOff,
   Layers,
   Trash2,
 } from 'lucide-react';
@@ -29,7 +32,7 @@ import ConfirmDeleteModal from '@/src/components/ConfirmDeleteModal';
 type SettingsTab = 'profile' | 'backup' | 'security' | 'appearance';
 
 export default function Settings({ initialTab = 'profile' }: { initialTab?: SettingsTab }) {
-  const { changePassword } = useAuth();
+  const { changePassword, firebaseUser, loginWithGoogle } = useAuth();
   const {
     inventory,
     categories,
@@ -38,6 +41,12 @@ export default function Settings({ initialTab = 'profile' }: { initialTab?: Sett
     invoices,
     purchases,
     businessProfile,
+    syncStatus,
+    isLiveSyncActive,
+    lastSyncTime,
+    lastSyncError,
+    cloudStats,
+    syncNow,
     updateBusinessProfile,
     exportFullBackup,
     restoreFullBackup,
@@ -84,6 +93,11 @@ export default function Settings({ initialTab = 'profile' }: { initialTab?: Sett
     type: 'success' | 'warning' | 'error';
     title: string;
     details: string;
+  } | null>(null);
+  const [isVerifyingCloud, setIsVerifyingCloud] = useState(false);
+  const [cloudActionBanner, setCloudActionBanner] = useState<{
+    type: 'success' | 'error';
+    text: string;
   } | null>(null);
 
   const [profile, setProfile] = useState({
@@ -146,6 +160,58 @@ export default function Settings({ initialTab = 'profile' }: { initialTab?: Sett
     }
     alert('تم تغيير كلمة المرور بنجاح!');
     setSecurity({ currentPassword: '', newPassword: '', confirmPassword: '' });
+  };
+
+  const handleConnectGoogleCloud = async () => {
+    setCloudActionBanner(null);
+    setIsVerifyingCloud(true);
+    try {
+      const res = await loginWithGoogle();
+      if (!res.success) {
+        setCloudActionBanner({
+          type: 'error',
+          text: res.error || 'تعذر ربط حساب Google حالياً.',
+        });
+      } else {
+        setCloudActionBanner({
+          type: 'success',
+          text: 'تم ربط حساب Google بنجاح وجاري رفع ومزامنة جميع بياناتك على قاعدة البيانات السحابية.',
+        });
+      }
+    } finally {
+      setIsVerifyingCloud(false);
+    }
+  };
+
+  const handleVerifyAndSyncCloud = async () => {
+    if (isVerifyingCloud) return;
+    setCloudActionBanner(null);
+    setIsVerifyingCloud(true);
+    try {
+      const res = await syncNow();
+      if (res.success && res.stats) {
+        const totalRecords =
+          res.stats.inventory +
+          res.stats.customers +
+          res.stats.suppliers +
+          res.stats.invoices +
+          res.stats.purchases;
+        setCloudActionBanner({
+          type: 'success',
+          text:
+            res.uploadedCount > 0
+              ? `تم تأكيد قاعدة البيانات بنجاح! تم رفع ${res.uploadedCount} سجل محلي وإجمالي السجلات المحفوظة سحابياً الآن ${totalRecords} سجل (${res.stats.categories} فئة).`
+              : `تم التحقق بنجاح! جميع بياناتك متطابقة ومحفوظة بأمان داخل قاعدة البيانات السحابية (${totalRecords} سجل و${res.stats.categories} فئة).`,
+        });
+      } else {
+        setCloudActionBanner({
+          type: 'error',
+          text: res.error || 'تعذر إتمام المزامنة السحابية حالياً. تأكد من الاتصال بالإنترنت ثم حاول مرة أخرى.',
+        });
+      }
+    } finally {
+      setIsVerifyingCloud(false);
+    }
   };
 
   const handleDownloadBackup = () => {
@@ -386,6 +452,141 @@ export default function Settings({ initialTab = 'profile' }: { initialTab?: Sett
                   <p className="text-[11px] font-bold text-[#47516B] dark:text-[#A1ABCA]">المشتريات</p>
                   <p className="text-xl font-extrabold text-[#0A041A] dark:text-[#F4F7FF] mt-1 tabular-nums">{purchases.length}</p>
                 </div>
+              </div>
+
+              {/* Cloud Database & Live Sync Status Card */}
+              <div
+                className={`rounded-2xl border p-5 space-y-4 ${
+                  isLiveSyncActive
+                    ? syncStatus === 'error'
+                      ? 'bg-[#FEF2F2]/70 dark:bg-red-950/20 border-[#FECACA] dark:border-red-900/50'
+                      : 'bg-[#ECFDF5]/70 dark:bg-emerald-950/20 border-[#A7F3D0] dark:border-emerald-900/50'
+                    : 'bg-[#FAB55A]/12 dark:bg-[#181429] border-[#FAB55A]/45 dark:border-[#FAB55A]/35'
+                }`}
+              >
+                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+                  <div className="space-y-1.5">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      {isLiveSyncActive ? (
+                        <ShieldCheck className="w-5 h-5 text-[#0B7A55] dark:text-emerald-400 shrink-0" />
+                      ) : (
+                        <CloudOff className="w-5 h-5 text-[#B0650B] dark:text-[#FAB55A] shrink-0" />
+                      )}
+                      <h4 className="font-extrabold text-base text-[#0A041A] dark:text-[#F4F7FF]">
+                        {isLiveSyncActive
+                          ? 'قاعدة البيانات السحابية نشطة ومؤمّنة'
+                          : 'تنبيه: النظام يعمل محلياً فقط حالياً'}
+                      </h4>
+                      {isLiveSyncActive && (
+                        <span
+                          className={`text-[11px] font-bold px-2.5 py-0.5 rounded-lg ${
+                            syncStatus === 'error'
+                              ? 'bg-[#DC2626] text-white'
+                              : syncStatus === 'syncing'
+                              ? 'bg-[#5496FA] text-white'
+                              : 'bg-[#0B7A55] text-white'
+                          }`}
+                        >
+                          {syncStatus === 'error'
+                            ? 'يحتاج إعادة مزامنة'
+                            : syncStatus === 'syncing'
+                            ? 'جاري المزامنة...'
+                            : 'متزامن لحظياً'}
+                        </span>
+                      )}
+                    </div>
+
+                    {isLiveSyncActive ? (
+                      <p className="text-xs text-[#47516B] dark:text-[#A1ABCA] leading-relaxed">
+                        حسابك مرتبط بقاعدة بيانات سحابية خاصة ومعزولة ({firebaseUser?.email || 'حساب Google'}). كل عملية إضافة أو تعديل أو فاتورة تُحفظ تلقائياً في السحابة وتتزامن فوراً على جميع أجهزتك.
+                        {lastSyncTime && (
+                          <span className="block mt-1 font-bold text-[#0A041A] dark:text-[#F4F7FF] tabular-nums">
+                            آخر مزامنة مؤكدة: <span dir="ltr">{lastSyncTime.toLocaleString('ar-EG')}</span>
+                          </span>
+                        )}
+                      </p>
+                    ) : (
+                      <p className="text-xs text-[#47516B] dark:text-[#A1ABCA] leading-relaxed">
+                        بياناتك الحالية محفوظة على هذا المتصفح فقط ولم تُرفع بعد إلى قاعدة البيانات السحابية. سجل الدخول بحساب Google الآن لرفع وتأمين جميع بياناتك الحقيقية سحابياً وتفعيل المزامنة الفورية بين أجهزتك بدون فقدان أي سجل.
+                      </p>
+                    )}
+                  </div>
+
+                  {isLiveSyncActive ? (
+                    <button
+                      type="button"
+                      onClick={handleVerifyAndSyncCloud}
+                      disabled={isVerifyingCloud || syncStatus === 'syncing'}
+                      className="px-5 py-3 bg-[#0B7A55] hover:bg-[#096345] text-white rounded-xl font-bold text-sm flex items-center justify-center gap-2 shadow-sm transition-colors cursor-pointer shrink-0 border-none disabled:opacity-60"
+                    >
+                      <RefreshCw className={`w-4 h-4 ${isVerifyingCloud || syncStatus === 'syncing' ? 'animate-spin' : ''}`} />
+                      <span>{isVerifyingCloud || syncStatus === 'syncing' ? 'جاري التحقق والمزامنة...' : 'تأكيد ومزامنة البيانات الآن'}</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={handleConnectGoogleCloud}
+                      disabled={isVerifyingCloud}
+                      className="px-5 py-3 bg-[#5496FA] hover:bg-[#3B82F6] text-white rounded-xl font-bold text-sm flex items-center justify-center gap-2 shadow-sm shadow-[#5496FA]/25 transition-colors cursor-pointer shrink-0 border-none disabled:opacity-60"
+                    >
+                      <Cloud className="w-4 h-4" />
+                      <span>{isVerifyingCloud ? 'جاري الربط...' : 'ربط Google وحفظ البيانات سحابياً'}</span>
+                    </button>
+                  )}
+                </div>
+
+                {isLiveSyncActive && cloudStats && (
+                  <div className="pt-3 border-t border-[#A7F3D0]/70 dark:border-emerald-900/40 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 text-center">
+                    <div className="bg-white/80 dark:bg-[#110E1E] border border-[#E1EAF8] dark:border-[#25203B] rounded-xl px-2.5 py-2">
+                      <p className="text-[10px] font-bold text-[#47516B] dark:text-[#A1ABCA]">أصناف بالسحابة</p>
+                      <p className="text-sm font-extrabold text-[#0B7A55] dark:text-emerald-400 tabular-nums">{cloudStats.inventory}</p>
+                    </div>
+                    <div className="bg-white/80 dark:bg-[#110E1E] border border-[#E1EAF8] dark:border-[#25203B] rounded-xl px-2.5 py-2">
+                      <p className="text-[10px] font-bold text-[#47516B] dark:text-[#A1ABCA]">فئات بالسحابة</p>
+                      <p className="text-sm font-extrabold text-[#0B7A55] dark:text-emerald-400 tabular-nums">{cloudStats.categories}</p>
+                    </div>
+                    <div className="bg-white/80 dark:bg-[#110E1E] border border-[#E1EAF8] dark:border-[#25203B] rounded-xl px-2.5 py-2">
+                      <p className="text-[10px] font-bold text-[#47516B] dark:text-[#A1ABCA]">عملاء بالسحابة</p>
+                      <p className="text-sm font-extrabold text-[#0B7A55] dark:text-emerald-400 tabular-nums">{cloudStats.customers}</p>
+                    </div>
+                    <div className="bg-white/80 dark:bg-[#110E1E] border border-[#E1EAF8] dark:border-[#25203B] rounded-xl px-2.5 py-2">
+                      <p className="text-[10px] font-bold text-[#47516B] dark:text-[#A1ABCA]">موردون بالسحابة</p>
+                      <p className="text-sm font-extrabold text-[#0B7A55] dark:text-emerald-400 tabular-nums">{cloudStats.suppliers}</p>
+                    </div>
+                    <div className="bg-white/80 dark:bg-[#110E1E] border border-[#E1EAF8] dark:border-[#25203B] rounded-xl px-2.5 py-2">
+                      <p className="text-[10px] font-bold text-[#47516B] dark:text-[#A1ABCA]">فواتير بالسحابة</p>
+                      <p className="text-sm font-extrabold text-[#0B7A55] dark:text-emerald-400 tabular-nums">{cloudStats.invoices}</p>
+                    </div>
+                    <div className="bg-white/80 dark:bg-[#110E1E] border border-[#E1EAF8] dark:border-[#25203B] rounded-xl px-2.5 py-2">
+                      <p className="text-[10px] font-bold text-[#47516B] dark:text-[#A1ABCA]">مشتريات بالسحابة</p>
+                      <p className="text-sm font-extrabold text-[#0B7A55] dark:text-emerald-400 tabular-nums">{cloudStats.purchases}</p>
+                    </div>
+                  </div>
+                )}
+
+                {lastSyncError && (
+                  <div className="p-3 bg-[#FEF2F2] dark:bg-red-950/40 border border-[#FECACA] dark:border-red-900/50 rounded-xl text-xs font-bold text-[#DC2626] dark:text-red-300 flex items-center gap-2">
+                    <XCircle className="w-4 h-4 shrink-0" />
+                    <span>تعذر إتمام آخر عملية حفظ سحابي. اضغط "تأكيد ومزامنة البيانات الآن" لإعادة المحاولة.</span>
+                  </div>
+                )}
+
+                {cloudActionBanner && (
+                  <div
+                    className={`p-3.5 rounded-xl border text-xs font-bold flex items-center gap-2 ${
+                      cloudActionBanner.type === 'success'
+                        ? 'bg-white dark:bg-[#110E1E] border-[#A7F3D0] dark:border-emerald-900/50 text-[#0B7A55] dark:text-emerald-300'
+                        : 'bg-[#FEF2F2] dark:bg-red-950/30 border-[#FECACA] dark:border-red-900/50 text-[#DC2626] dark:text-red-300'
+                    }`}
+                  >
+                    {cloudActionBanner.type === 'success' ? (
+                      <CheckCircle2 className="w-4 h-4 shrink-0" />
+                    ) : (
+                      <XCircle className="w-4 h-4 shrink-0" />
+                    )}
+                    <span>{cloudActionBanner.text}</span>
+                  </div>
+                )}
               </div>
 
               {/* Section 1: Export Full Backup */}

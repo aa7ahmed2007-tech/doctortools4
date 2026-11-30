@@ -29,9 +29,10 @@ const navigation = [
 ];
 
 export default function Sidebar({ onCloseMobile }: { onCloseMobile?: () => void }) {
-  const { logout } = useAuth();
+  const { logout, firebaseUser } = useAuth();
   const { businessProfile } = useAppData();
   const { isInstallable, installApp } = useInstallPrompt();
+  const userInitial = (firebaseUser?.displayName || firebaseUser?.email || 'م').trim().charAt(0).toUpperCase();
   
   return (
     <aside className="w-64 bg-[#0A041A] text-[#F4F7FF] flex flex-col border-l border-[#1E1A30] flex-shrink-0 h-screen print:hidden shadow-2xl md:shadow-none relative">
@@ -100,15 +101,23 @@ export default function Sidebar({ onCloseMobile }: { onCloseMobile?: () => void 
         )}
       </nav>
       <div className="p-4 border-t border-[#1E1A30] bg-[#070512] flex flex-col gap-3.5">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-full bg-[#181429] border border-[#FAB55A]/35 flex items-center justify-center text-xs font-extrabold text-[#FAB55A]">م</div>
-            <div>
-              <p className="text-sm font-bold text-white">مستخدم</p>
-              <p className="text-[11px] text-[#A1ABCA] font-medium">مدير النظام</p>
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-full bg-[#181429] border border-[#FAB55A]/35 flex items-center justify-center text-xs font-extrabold text-[#FAB55A] shrink-0 overflow-hidden">
+              {firebaseUser?.photoURL ? (
+                <img src={firebaseUser.photoURL} alt={firebaseUser.displayName || 'مستخدم'} className="w-full h-full object-cover" referrerPolicy="no-referrer" />
+              ) : (
+                userInitial
+              )}
+            </div>
+            <div className="min-w-0">
+              <p className="text-sm font-bold text-white truncate">{firebaseUser?.displayName || 'مستخدم'}</p>
+              <p className="text-[11px] text-[#A1ABCA] font-medium truncate" dir={firebaseUser?.email ? 'ltr' : 'rtl'}>
+                {firebaseUser?.email || 'وضع محلي'}
+              </p>
             </div>
           </div>
-          <button onClick={logout} className="text-[#A1ABCA] hover:text-[#FAB55A] cursor-pointer p-2 flex-shrink-0 rounded-lg hover:bg-[#181429] transition-colors bg-transparent border-none" title="تسجيل خروج">
+          <button onClick={() => { void logout(); }} className="text-[#A1ABCA] hover:text-[#FAB55A] cursor-pointer p-2 flex-shrink-0 rounded-lg hover:bg-[#181429] transition-colors bg-transparent border-none" title="تسجيل خروج">
             <LogOut className="w-5 h-5" />
           </button>
         </div>

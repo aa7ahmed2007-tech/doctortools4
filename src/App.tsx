@@ -14,13 +14,27 @@ import { AppDataProvider } from './context/AppDataContext';
 import { ThemeProvider } from './context/ThemeContext';
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
-  const { isAuthenticated } = useAuth();
+  const { isAuthenticated, authReady } = useAuth();
+  if (!authReady) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-[#F5F8FF] dark:bg-[#090712]">
+        <div className="w-8 h-8 border-4 border-[#5496FA] border-t-transparent rounded-full animate-spin" />
+      </div>
+    );
+  }
   if (!isAuthenticated) return <Navigate to="/login" replace />;
   return <>{children}</>;
 }
 
 function AppRoutes() {
-  const { isAuthenticated } = useAuth();
+  const { isAuthenticated, authReady } = useAuth();
+  if (!authReady) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-[#F5F8FF] dark:bg-[#090712]">
+        <div className="w-8 h-8 border-4 border-[#5496FA] border-t-transparent rounded-full animate-spin" />
+      </div>
+    );
+  }
   return (
     <Routes>
       <Route path="/login" element={isAuthenticated ? <Navigate to="/" replace /> : <Login />} />

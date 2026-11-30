@@ -5,12 +5,12 @@
       "description": "Profile of the business",
       "type": "object",
       "properties": {
-        "ownerId": { "type": "string" },
-        "name": { "type": "string" },
-        "phone": { "type": "string" },
-        "address": { "type": "string" },
-        "description": { "type": "string", "description": "Short business description" },
-        "logo": { "type": "string", "description": "URL or base64 of logo" },
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "phone": { "type": "string", "maxLength": 50 },
+        "address": { "type": "string", "maxLength": 200 },
+        "description": { "type": "string", "maxLength": 500, "description": "Short business description" },
+        "logo": { "type": "string", "maxLength": 900000, "description": "URL or base64 of logo" },
         "createdAt": { "type": "number", "description": "Creation timestamp" },
         "updatedAt": { "type": "number", "description": "Update timestamp" }
       },
@@ -21,8 +21,8 @@
       "description": "A product category",
       "type": "object",
       "properties": {
-        "ownerId": { "type": "string" },
-        "name": { "type": "string" },
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
         "createdAt": { "type": "number" },
         "updatedAt": { "type": "number" }
       },
@@ -33,56 +33,56 @@
       "description": "An item in the inventory",
       "type": "object",
       "properties": {
-        "ownerId": { "type": "string" },
-        "code": { "type": "string" },
-        "name": { "type": "string" },
-        "brand": { "type": "string" },
-        "compatibleCars": { "type": "string" },
-        "category": { "type": "string" },
-        "storageLocation": { "type": "string" },
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "code": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "brand": { "type": "string", "maxLength": 100 },
+        "compatibleCars": { "type": "string", "maxLength": 200 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "storageLocation": { "type": "string", "maxLength": 100 },
         "quantity": { "type": "number" },
         "purchasePrice": { "type": "number" },
         "sellPrice": { "type": "number" },
         "createdAt": { "type": "number" },
         "updatedAt": { "type": "number" }
       },
-      "required": ["ownerId", "code", "name", "brand", "compatibleCars", "category", "storageLocation", "quantity", "purchasePrice", "sellPrice", "createdAt", "updatedAt"]
+      "required": ["ownerId", "code", "name", "category", "quantity", "purchasePrice", "sellPrice", "createdAt", "updatedAt"]
     },
     "Customer": {
       "title": "Customer",
       "description": "A customer of the business",
       "type": "object",
       "properties": {
-        "ownerId": { "type": "string" },
-        "serialNumber": { "type": "string" },
-        "name": { "type": "string" },
-        "phone": { "type": "string" },
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "serialNumber": { "type": "string", "minLength": 1, "maxLength": 50 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "phone": { "type": "string", "maxLength": 50 },
         "balance": { "type": "number" },
         "createdAt": { "type": "number" },
         "updatedAt": { "type": "number" }
       },
-      "required": ["ownerId", "serialNumber", "name", "phone", "balance", "createdAt", "updatedAt"]
+      "required": ["ownerId", "serialNumber", "name", "balance", "createdAt", "updatedAt"]
     },
     "Supplier": {
       "title": "Supplier",
       "description": "A supplier of the business",
       "type": "object",
       "properties": {
-        "ownerId": { "type": "string" },
-        "name": { "type": "string" },
-        "phone": { "type": "string" },
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "phone": { "type": "string", "maxLength": 50 },
         "balance": { "type": "number" },
         "createdAt": { "type": "number" },
         "updatedAt": { "type": "number" }
       },
-      "required": ["ownerId", "name", "phone", "balance", "createdAt", "updatedAt"]
+      "required": ["ownerId", "name", "balance", "createdAt", "updatedAt"]
     },
     "TransactionItem": {
       "title": "TransactionItem",
       "description": "An item within a transaction",
       "type": "object",
       "properties": {
-        "itemId": { "type": "string" },
+        "itemId": { "type": "string", "maxLength": 128 },
         "quantity": { "type": "number" },
         "price": { "type": "number" }
       },
@@ -93,19 +93,19 @@
       "description": "A sales invoice",
       "type": "object",
       "properties": {
-        "ownerId": { "type": "string" },
-        "invoiceNumber": { "type": "string" },
-        "date": { "type": "string" },
-        "customerId": { "type": "string" },
-        "items": { "type": "array", "items": { "$ref": "TransactionItem" } },
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "invoiceNumber": { "type": "string", "minLength": 1, "maxLength": 50 },
+        "date": { "type": "string", "minLength": 1, "maxLength": 50 },
+        "customerId": { "type": "string", "maxLength": 128 },
+        "items": { "type": "array" },
         "total": { "type": "number" },
         "paid": { "type": "number" },
         "createdAt": { "type": "number" },
         "updatedAt": { "type": "number" },
-        "discountType": { "type": "string" },
+        "discountType": { "type": "string", "enum": ["percentage", "fixed"], "maxLength": 20 },
         "discountValue": { "type": "number" },
         "isQuote": { "type": "boolean" },
-        "customCustomerName": { "type": "string" }
+        "customCustomerName": { "type": "string", "maxLength": 200 }
       },
       "required": ["ownerId", "invoiceNumber", "date", "customerId", "items", "total", "paid", "createdAt", "updatedAt"]
     },
@@ -114,10 +114,10 @@
       "description": "A purchase from a supplier",
       "type": "object",
       "properties": {
-        "ownerId": { "type": "string" },
-        "date": { "type": "string" },
-        "supplierId": { "type": "string" },
-        "items": { "type": "array", "items": { "$ref": "TransactionItem" } },
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "date": { "type": "string", "minLength": 1, "maxLength": 50 },
+        "supplierId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "items": { "type": "array" },
         "total": { "type": "number" },
         "paid": { "type": "number" },
         "createdAt": { "type": "number" },
@@ -130,9 +130,9 @@
       "description": "A notification",
       "type": "object",
       "properties": {
-        "ownerId": { "type": "string" },
-        "message": { "type": "string" },
-        "date": { "type": "string" },
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "message": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "date": { "type": "string", "minLength": 1, "maxLength": 50 },
         "read": { "type": "boolean" },
         "createdAt": { "type": "number" },
         "updatedAt": { "type": "number" }
