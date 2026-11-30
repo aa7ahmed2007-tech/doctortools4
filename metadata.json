@@ -1,0 +1,8 @@
+{
+  "name": "Remix doc4",
+  "description": "Imported from GitHub: ahmdmahrzynmsbah-cloud/doc4",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

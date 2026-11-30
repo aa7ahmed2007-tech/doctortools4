@@ -1,0 +1,85 @@
+import React, { useMemo } from 'react';
+import { useAppData } from '@/src/context/AppDataContext';
+import { History, ArrowDownLeft, ArrowUpRight } from 'lucide-react';
+
+export default function AuditLog() {
+  const { invoices, purchases, customers, suppliers } = useAppData();
+
+  const transactions = useMemo(() => {
+    const list = [];
+    
+    // Invoices (Sales)
+    for (const inv of invoices) {
+      const c = customers.find(x => x.id === inv.customerId);
+      list.push({
+        id: `INV-${inv.id}`,
+        type: 'sale',
+        title: `فاتورة بيع صادرة رقم ${inv.invoiceNumber}`,
+        entity: c?.name || 'عميل محذوف',
+        date: new Date(inv.date),
+        total: inv.total,
+        paid: inv.paid
+      });
+    }
+
+    // Purchases
+    for (const pur of purchases) {
+      const s = suppliers.find(x => x.id === pur.supplierId);
+      list.push({
+        id: `PUR-${pur.id}`,
+        type: 'purchase',
+        title: 'عملية توريد / شراء',
+        entity: s?.name || 'مورد محذوف',
+        date: new Date(pur.date),
+        total: pur.total,
+        paid: pur.paid
+      });
+    }
+
+    // Sort descending
+    return list.sort((a, b) => b.date.getTime() - a.date.getTime());
+  }, [invoices, purchases, customers, suppliers]);
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <h2 className="text-2xl font-extrabold text-[#0A041A] dark:text-[#F4F7FF]">سجل المعاملات</h2>
+        <p className="mt-1 text-sm text-[#47516B] dark:text-[#A1ABCA]">سجل زمني لجميع عمليات البيع والشراء التي تمت على النظام</p>
+      </div>
+
+      <div className="bg-white dark:bg-[#110E1E] rounded-2xl border border-[#E1EAF8] dark:border-[#25203B] flex flex-col p-5 sm:p-6">
+        <div className="space-y-3">
+          {transactions.length === 0 ? (
+            <div className="text-center text-[#78839E] dark:text-[#7781A3] py-12 flex flex-col items-center">
+              <History className="w-12 h-12 mb-3 opacity-25 text-[#2E74E8] dark:text-[#5496FA]" />
+              <p className="font-bold">لا توجد معاملات مسجلة حتى الآن</p>
+            </div>
+          ) : (
+            transactions.map((tx) => (
+              <div key={tx.id} className="flex flex-col sm:flex-row sm:items-center justify-between p-4 bg-[#F5F8FF] dark:bg-[#181429] border border-[#E1EAF8] dark:border-[#25203B] rounded-xl hover:border-[#5496FA] transition-colors">
+                <div className="flex items-start gap-4">
+                  <div className={`mt-0.5 w-10 h-10 rounded-xl flex items-center justify-center flex-shrink-0 min-w-[40px] ${tx.type === 'sale' ? 'bg-[#EEF4FE] text-[#2E74E8] dark:bg-[#5496FA]/15 dark:text-[#5496FA]' : 'bg-[#FFF6E6] text-[#B0650B] dark:bg-[#FAB55A]/15 dark:text-[#FAB55A]'}`} dir="ltr">
+                     {tx.type === 'sale' ? <ArrowUpRight className="w-5 h-5" /> : <ArrowDownLeft className="w-5 h-5" />}
+                  </div>
+                  <div>
+                    <h4 className="font-bold text-[#0A041A] dark:text-[#F4F7FF]">{tx.title}</h4>
+                    <p className="text-sm font-semibold text-[#47516B] dark:text-[#A1ABCA] mt-0.5">{tx.entity}</p>
+                    <p className="text-xs text-[#78839E] dark:text-[#7781A3] mt-1 tabular-nums" dir="ltr">{tx.date.toLocaleString('ar-EG')}</p>
+                  </div>
+                </div>
+                
+                <div className="mt-4 sm:mt-0 text-right tabular-nums">
+                  <p className="text-sm text-[#47516B] dark:text-[#A1ABCA] font-bold">الإجمالي: <span className="text-[#0A041A] dark:text-[#F4F7FF]" dir="ltr">{tx.total.toLocaleString()}</span> ج.م</p>
+                  <p className="text-sm text-[#47516B] dark:text-[#A1ABCA] font-bold mt-1">
+                    المدفوع كاش: 
+                    <span className={tx.paid >= tx.total ? 'text-[#0F9D6E] dark:text-emerald-400' : (tx.paid === 0 ? 'text-[#DC2626] dark:text-red-400' : 'text-[#B0650B] dark:text-[#FAB55A]')} dir="ltr"> {tx.paid.toLocaleString()}</span> ج.م
+                  </p>
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

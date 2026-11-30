@@ -1,0 +1,111 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-sans: 'IBM Plex Sans Arabic', 'IBM Plex Sans', sans-serif;
+  --font-mono: 'IBM Plex Mono', 'IBM Plex Sans Arabic', monospace;
+}
+
+:root {
+  --brand-obsidian: #0A041A;
+  --brand-azure: #5496FA;
+  --brand-azure-ink: #2E74E8;
+  --brand-gold: #FAB55A;
+  --brand-gold-ink: #B0650B;
+  --surface-canvas: #F5F8FF;
+  --surface-card: #FFFFFF;
+  --surface-subtle: #EEF4FE;
+  --border-hairline: #E1EAF8;
+  --border-input: #D4E1F5;
+  --color-bg-surface-2: #EEF4FE;
+  --color-primary-base: #5496FA;
+  --color-text-primary: #0A041A;
+  --color-text-secondary: #47516B;
+  --color-text-muted: #78839E;
+}
+
+.dark {
+  --surface-canvas: #090712;
+  --surface-card: #110E1E;
+  --surface-subtle: #181429;
+  --border-hairline: #25203B;
+  --border-input: #2E284A;
+  --color-bg-surface-2: #181429;
+  --color-primary-base: #5496FA;
+  --color-text-primary: #F4F7FF;
+  --color-text-secondary: #A1ABCA;
+  --color-text-muted: #7781A3;
+}
+
+@layer base {
+  html,
+  body,
+  * {
+    -ms-overflow-style: none;
+    scrollbar-width: none;
+  }
+
+  *::-webkit-scrollbar {
+    display: none;
+    width: 0;
+    height: 0;
+  }
+
+  html,
+  body {
+    font-family: 'IBM Plex Sans Arabic', 'IBM Plex Sans', sans-serif;
+    background-color: var(--surface-canvas);
+    color: var(--color-text-primary);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  button,
+  input,
+  select,
+  textarea {
+    font-family: inherit;
+  }
+
+  .dark input:not([type="checkbox"]):not([type="radio"]):not([type="file"]),
+  .dark select,
+  .dark textarea {
+    background-color: #181429;
+    border-color: #2E284A;
+    color: #F4F7FF;
+  }
+
+  .dark input::placeholder,
+  .dark textarea::placeholder {
+    color: #7781A3;
+  }
+}
+
+.font-cairo,
+.font-sans {
+  font-family: 'IBM Plex Sans Arabic', 'IBM Plex Sans', sans-serif;
+}
+
+.font-mono {
+  font-family: 'IBM Plex Mono', 'IBM Plex Sans Arabic', monospace;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
