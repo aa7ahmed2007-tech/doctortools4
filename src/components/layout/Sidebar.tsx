@@ -111,9 +111,9 @@ export default function Sidebar({ onCloseMobile }: { onCloseMobile?: () => void 
               )}
             </div>
             <div className="min-w-0">
-              <p className="text-sm font-bold text-white truncate">{firebaseUser?.displayName || 'مستخدم'}</p>
-              <p className="text-[11px] text-[#A1ABCA] font-medium truncate" dir={firebaseUser?.email ? 'ltr' : 'rtl'}>
-                {firebaseUser?.email || 'وضع محلي'}
+              <p className="text-sm font-bold text-white truncate">{firebaseUser?.displayName || 'مدير النظام'}</p>
+              <p className="text-[11px] text-[#A1ABCA] font-medium truncate" dir="ltr">
+                {firebaseUser?.email || ''}
               </p>
             </div>
           </div>

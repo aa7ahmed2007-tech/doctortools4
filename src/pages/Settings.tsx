@@ -4,7 +4,6 @@ import { useAppData } from '@/src/context/AppDataContext';
 import { useTheme } from '@/src/context/ThemeContext';
 import {
   Save,
-  Lock,
   Store,
   Upload,
   Moon,
@@ -21,18 +20,16 @@ import {
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
-  Cloud,
-  CloudOff,
   Layers,
   Trash2,
 } from 'lucide-react';
 import { parseAndValidateBackup, type FullSystemBackup } from '@/src/utils/backup';
 import ConfirmDeleteModal from '@/src/components/ConfirmDeleteModal';
 
-type SettingsTab = 'profile' | 'backup' | 'security' | 'appearance';
+type SettingsTab = 'profile' | 'backup' | 'appearance';
 
 export default function Settings({ initialTab = 'profile' }: { initialTab?: SettingsTab }) {
-  const { changePassword, firebaseUser, loginWithGoogle } = useAuth();
+  const { firebaseUser } = useAuth();
   const {
     inventory,
     categories,
@@ -42,7 +39,6 @@ export default function Settings({ initialTab = 'profile' }: { initialTab?: Sett
     purchases,
     businessProfile,
     syncStatus,
-    isLiveSyncActive,
     lastSyncTime,
     lastSyncError,
     cloudStats,
@@ -118,12 +114,6 @@ export default function Settings({ initialTab = 'profile' }: { initialTab?: Sett
     });
   }, [businessProfile]);
 
-  const [security, setSecurity] = useState({
-    currentPassword: '',
-    newPassword: '',
-    confirmPassword: ''
-  });
-
   const handleProfileSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     updateBusinessProfile({
@@ -133,7 +123,6 @@ export default function Settings({ initialTab = 'profile' }: { initialTab?: Sett
       description: profile.description,
       logo: profile.logo
     });
-    alert('تم حفظ البيانات بنجاح!');
   };
 
   const handleLogoChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -144,42 +133,6 @@ export default function Settings({ initialTab = 'profile' }: { initialTab?: Sett
         setProfile(prev => ({ ...prev, logo: reader.result as string }));
       };
       reader.readAsDataURL(file);
-    }
-  };
-
-  const handleSecuritySubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (security.newPassword !== security.confirmPassword) {
-      alert('كلمة المرور الجديدة غير متطابقة!');
-      return;
-    }
-    const result = await changePassword(security.currentPassword, security.newPassword);
-    if (!result.success) {
-      alert(result.error || 'حدث خطأ أثناء تغيير كلمة المرور!');
-      return;
-    }
-    alert('تم تغيير كلمة المرور بنجاح!');
-    setSecurity({ currentPassword: '', newPassword: '', confirmPassword: '' });
-  };
-
-  const handleConnectGoogleCloud = async () => {
-    setCloudActionBanner(null);
-    setIsVerifyingCloud(true);
-    try {
-      const res = await loginWithGoogle();
-      if (!res.success) {
-        setCloudActionBanner({
-          type: 'error',
-          text: res.error || 'تعذر ربط حساب Google حالياً.',
-        });
-      } else {
-        setCloudActionBanner({
-          type: 'success',
-          text: 'تم ربط حساب Google بنجاح وجاري رفع ومزامنة جميع بياناتك على قاعدة البيانات السحابية.',
-        });
-      }
-    } finally {
-      setIsVerifyingCloud(false);
     }
   };
 
@@ -394,14 +347,6 @@ export default function Settings({ initialTab = 'profile' }: { initialTab?: Sett
             <Moon className="w-4 h-4 md:w-5 md:h-5 shrink-0" />
             <span>المظهر والوضع الداكن</span>
           </button>
-
-          <button 
-            onClick={() => setActiveTab('security')}
-            className={`flex-1 md:flex-initial md:w-full flex items-center gap-2.5 px-4 py-2.5 md:py-3 rounded-xl text-xs md:text-sm font-bold transition-all cursor-pointer whitespace-nowrap border ${activeTab === 'security' ? 'bg-[#5496FA] text-white border-[#5496FA] shadow-sm shadow-[#5496FA]/25' : 'bg-transparent border-transparent text-[#47516B] dark:text-[#A1ABCA] hover:bg-white dark:hover:bg-[#110E1E] hover:text-[#0A041A] dark:hover:text-[#F4F7FF]'}`}
-          >
-            <Lock className="w-4 h-4 md:w-5 md:h-5 shrink-0" />
-            <span>تغيير كلمة المرور</span>
-          </button>
         </div>
 
         {/* Setting Content */}
@@ -454,88 +399,45 @@ export default function Settings({ initialTab = 'profile' }: { initialTab?: Sett
                 </div>
               </div>
 
-              {/* Cloud Database & Live Sync Status Card */}
+              {/* Cloud Database & Live Sync Card */}
               <div
                 className={`rounded-2xl border p-5 space-y-4 ${
-                  isLiveSyncActive
-                    ? syncStatus === 'error'
-                      ? 'bg-[#FEF2F2]/70 dark:bg-red-950/20 border-[#FECACA] dark:border-red-900/50'
-                      : 'bg-[#ECFDF5]/70 dark:bg-emerald-950/20 border-[#A7F3D0] dark:border-emerald-900/50'
-                    : 'bg-[#FAB55A]/12 dark:bg-[#181429] border-[#FAB55A]/45 dark:border-[#FAB55A]/35'
+                  syncStatus === 'error'
+                    ? 'bg-[#FEF2F2]/70 dark:bg-red-950/20 border-[#FECACA] dark:border-red-900/50'
+                    : 'bg-[#ECFDF5]/70 dark:bg-emerald-950/20 border-[#A7F3D0] dark:border-emerald-900/50'
                 }`}
               >
                 <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
                   <div className="space-y-1.5">
                     <div className="flex items-center gap-2 flex-wrap">
-                      {isLiveSyncActive ? (
-                        <ShieldCheck className="w-5 h-5 text-[#0B7A55] dark:text-emerald-400 shrink-0" />
-                      ) : (
-                        <CloudOff className="w-5 h-5 text-[#B0650B] dark:text-[#FAB55A] shrink-0" />
-                      )}
+                      <ShieldCheck className="w-5 h-5 text-[#0B7A55] dark:text-emerald-400 shrink-0" />
                       <h4 className="font-extrabold text-base text-[#0A041A] dark:text-[#F4F7FF]">
-                        {isLiveSyncActive
-                          ? 'قاعدة البيانات السحابية نشطة ومؤمّنة'
-                          : 'تنبيه: النظام يعمل محلياً فقط حالياً'}
+                        قاعدة البيانات السحابية نشطة وتعمل تلقائياً
                       </h4>
-                      {isLiveSyncActive && (
-                        <span
-                          className={`text-[11px] font-bold px-2.5 py-0.5 rounded-lg ${
-                            syncStatus === 'error'
-                              ? 'bg-[#DC2626] text-white'
-                              : syncStatus === 'syncing'
-                              ? 'bg-[#5496FA] text-white'
-                              : 'bg-[#0B7A55] text-white'
-                          }`}
-                        >
-                          {syncStatus === 'error'
-                            ? 'يحتاج إعادة مزامنة'
-                            : syncStatus === 'syncing'
-                            ? 'جاري المزامنة...'
-                            : 'متزامن لحظياً'}
-                        </span>
-                      )}
                     </div>
 
-                    {isLiveSyncActive ? (
-                      <p className="text-xs text-[#47516B] dark:text-[#A1ABCA] leading-relaxed">
-                        حسابك مرتبط بقاعدة بيانات سحابية خاصة ومعزولة ({firebaseUser?.email || 'حساب Google'}). كل عملية إضافة أو تعديل أو فاتورة تُحفظ تلقائياً في السحابة وتتزامن فوراً على جميع أجهزتك.
-                        {lastSyncTime && (
-                          <span className="block mt-1 font-bold text-[#0A041A] dark:text-[#F4F7FF] tabular-nums">
-                            آخر مزامنة مؤكدة: <span dir="ltr">{lastSyncTime.toLocaleString('ar-EG')}</span>
-                          </span>
-                        )}
-                      </p>
-                    ) : (
-                      <p className="text-xs text-[#47516B] dark:text-[#A1ABCA] leading-relaxed">
-                        بياناتك الحالية محفوظة على هذا المتصفح فقط ولم تُرفع بعد إلى قاعدة البيانات السحابية. سجل الدخول بحساب Google الآن لرفع وتأمين جميع بياناتك الحقيقية سحابياً وتفعيل المزامنة الفورية بين أجهزتك بدون فقدان أي سجل.
-                      </p>
-                    )}
+                    <p className="text-xs text-[#47516B] dark:text-[#A1ABCA] leading-relaxed">
+                      جميع الأصناف والفواتير والعملاء والموردين محفوظة ومؤمّنة تلقائياً على حسابك ({firebaseUser?.email || 'حسابك'}) وتتزامن فوراً بين جميع أجهزتك.
+                      {lastSyncTime && (
+                        <span className="block mt-1 font-bold text-[#0A041A] dark:text-[#F4F7FF] tabular-nums">
+                          آخر تحديث مؤكد: <span dir="ltr">{lastSyncTime.toLocaleString('ar-EG')}</span>
+                        </span>
+                      )}
+                    </p>
                   </div>
 
-                  {isLiveSyncActive ? (
-                    <button
-                      type="button"
-                      onClick={handleVerifyAndSyncCloud}
-                      disabled={isVerifyingCloud || syncStatus === 'syncing'}
-                      className="px-5 py-3 bg-[#0B7A55] hover:bg-[#096345] text-white rounded-xl font-bold text-sm flex items-center justify-center gap-2 shadow-sm transition-colors cursor-pointer shrink-0 border-none disabled:opacity-60"
-                    >
-                      <RefreshCw className={`w-4 h-4 ${isVerifyingCloud || syncStatus === 'syncing' ? 'animate-spin' : ''}`} />
-                      <span>{isVerifyingCloud || syncStatus === 'syncing' ? 'جاري التحقق والمزامنة...' : 'تأكيد ومزامنة البيانات الآن'}</span>
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={handleConnectGoogleCloud}
-                      disabled={isVerifyingCloud}
-                      className="px-5 py-3 bg-[#5496FA] hover:bg-[#3B82F6] text-white rounded-xl font-bold text-sm flex items-center justify-center gap-2 shadow-sm shadow-[#5496FA]/25 transition-colors cursor-pointer shrink-0 border-none disabled:opacity-60"
-                    >
-                      <Cloud className="w-4 h-4" />
-                      <span>{isVerifyingCloud ? 'جاري الربط...' : 'ربط Google وحفظ البيانات سحابياً'}</span>
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    onClick={handleVerifyAndSyncCloud}
+                    disabled={isVerifyingCloud || syncStatus === 'syncing'}
+                    className="px-5 py-3 bg-[#0B7A55] hover:bg-[#096345] text-white rounded-xl font-bold text-sm flex items-center justify-center gap-2 shadow-sm transition-colors cursor-pointer shrink-0 border-none disabled:opacity-60"
+                  >
+                    <RefreshCw className={`w-4 h-4 ${isVerifyingCloud || syncStatus === 'syncing' ? 'animate-spin' : ''}`} />
+                    <span>{isVerifyingCloud || syncStatus === 'syncing' ? 'جاري التحقق والمزامنة...' : 'تأكيد ومزامنة البيانات الآن'}</span>
+                  </button>
                 </div>
 
-                {isLiveSyncActive && cloudStats && (
+                {cloudStats && (
                   <div className="pt-3 border-t border-[#A7F3D0]/70 dark:border-emerald-900/40 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 text-center">
                     <div className="bg-white/80 dark:bg-[#110E1E] border border-[#E1EAF8] dark:border-[#25203B] rounded-xl px-2.5 py-2">
                       <p className="text-[10px] font-bold text-[#47516B] dark:text-[#A1ABCA]">أصناف بالسحابة</p>
@@ -1191,53 +1093,6 @@ export default function Settings({ initialTab = 'profile' }: { initialTab?: Sett
                     <button type="submit" className="flex items-center gap-2 px-6 py-2.5 bg-[#5496FA] text-white rounded-xl font-bold hover:bg-[#3B82F6] transition-colors cursor-pointer shadow-sm shadow-[#5496FA]/25">
                       <Save className="w-4 h-4" />
                       حفظ التغييرات
-                    </button>
-                  </div>
-               </form>
-            </div>
-          )}
-
-          {activeTab === 'security' && (
-            <div className="max-w-xl">
-               <h3 className="text-lg font-extrabold text-[#0A041A] dark:text-[#F4F7FF] mb-6 border-b border-[#E1EAF8] dark:border-[#25203B] pb-3">كلمة المرور والأمان</h3>
-               <form onSubmit={handleSecuritySubmit} className="space-y-5">
-                  <div className="space-y-1.5">
-                    <label className="text-sm font-bold text-[#47516B] dark:text-[#A1ABCA]">كلمة المرور الحالية</label>
-                    <input 
-                      type="password" required
-                      value={security.currentPassword}
-                      onChange={e => setSecurity({...security, currentPassword: e.target.value})}
-                      className="w-full border border-[#D4E1F5] dark:border-[#2E284A] bg-white dark:bg-[#181429] text-[#0A041A] dark:text-[#F4F7FF] rounded-xl px-4 py-2.5 text-sm focus:ring-2 focus:ring-[#5496FA]/25 focus:border-[#5496FA] focus:outline-none" 
-                      dir="ltr"
-                    />
-                  </div>
-                  
-                  <div className="space-y-1.5">
-                    <label className="text-sm font-bold text-[#47516B] dark:text-[#A1ABCA]">كلمة المرور الجديدة</label>
-                    <input 
-                      type="password" required minLength={6}
-                      value={security.newPassword}
-                      onChange={e => setSecurity({...security, newPassword: e.target.value})}
-                      className="w-full border border-[#D4E1F5] dark:border-[#2E284A] bg-white dark:bg-[#181429] text-[#0A041A] dark:text-[#F4F7FF] rounded-xl px-4 py-2.5 text-sm focus:ring-2 focus:ring-[#5496FA]/25 focus:border-[#5496FA] focus:outline-none" 
-                      dir="ltr"
-                    />
-                  </div>
-                  
-                  <div className="space-y-1.5">
-                    <label className="text-sm font-bold text-[#47516B] dark:text-[#A1ABCA]">تأكيد كلمة المرور الجديدة</label>
-                    <input 
-                      type="password" required minLength={6}
-                      value={security.confirmPassword}
-                      onChange={e => setSecurity({...security, confirmPassword: e.target.value})}
-                      className="w-full border border-[#D4E1F5] dark:border-[#2E284A] bg-white dark:bg-[#181429] text-[#0A041A] dark:text-[#F4F7FF] rounded-xl px-4 py-2.5 text-sm focus:ring-2 focus:ring-[#5496FA]/25 focus:border-[#5496FA] focus:outline-none" 
-                      dir="ltr"
-                    />
-                  </div>
-
-                  <div className="pt-6">
-                    <button type="submit" className="flex items-center gap-2 px-6 py-2.5 bg-[#5496FA] text-white rounded-xl font-bold hover:bg-[#3B82F6] transition-colors cursor-pointer shadow-sm shadow-[#5496FA]/25">
-                      <Save className="w-4 h-4" />
-                      تحديث كلمة المرور
                     </button>
                   </div>
                </form>

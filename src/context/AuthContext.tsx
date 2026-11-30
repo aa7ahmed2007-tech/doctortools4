@@ -7,9 +7,7 @@ type AuthContextType = {
   firebaseUser: User | null;
   authReady: boolean;
   loginWithGoogle: () => Promise<{ success: boolean; error?: string }>;
-  login: (pass: string) => Promise<{ success: boolean; error?: string }>;
   logout: () => Promise<void>;
-  changePassword: (currentPass: string, newPass: string) => Promise<{ success: boolean; error?: string }>;
 };
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
@@ -20,15 +18,12 @@ googleProvider.setCustomParameters({ prompt: 'select_account' });
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
-  const [isLocalAuth, setIsLocalAuth] = useState(() => {
-    try {
-      return localStorage.getItem('autoserv_auth_state') === 'true';
-    } catch {
-      return false;
-    }
-  });
 
   useEffect(() => {
+    try {
+      localStorage.removeItem('autoserv_auth_state');
+    } catch {}
+
     const unsubscribe = onAuthStateChanged(auth, (user) => {
       setFirebaseUser(user);
       setAuthReady(true);
@@ -36,39 +31,28 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => unsubscribe();
   }, []);
 
-  const isAuthenticated = Boolean(firebaseUser) || isLocalAuth;
+  const isAuthenticated = Boolean(firebaseUser);
 
   const loginWithGoogle = useCallback(async () => {
     try {
       await signInWithPopup(auth, googleProvider);
-      try {
-        localStorage.setItem('autoserv_auth_state', 'true');
-      } catch {}
-      setIsLocalAuth(true);
       return { success: true };
     } catch (err: unknown) {
       const code = (err as { code?: string })?.code;
       if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
-        return { success: false, error: 'تم إلغاء نافذة تسجيل الدخول بحساب Google.' };
+        return { success: false, error: 'تم إلغاء نافذة تسجيل الدخول.' };
       }
       if (code === 'auth/popup-blocked') {
-        return { success: false, error: 'تم حظر النافذة المنبثقة. يرجى السماح بالنوافذ المنبثقة لهذا الموقع ثم المحاولة مرة أخرى.' };
+        return { success: false, error: 'تم حظر النافذة المنبثقة. يرجى السماح بالنوافذ المنبثقة ثم المحاولة مرة أخرى.' };
       }
-      return { success: false, error: 'تعذر تسجيل الدخول بحساب Google حالياً. يرجى المحاولة مرة أخرى.' };
+      if (code === 'auth/unauthorized-domain') {
+        return {
+          success: false,
+          error: 'هذا النطاق غير مضاف في إعدادات Firebase Authentication (Authorized domains). أضف النطاق ثم أعد المحاولة.',
+        };
+      }
+      return { success: false, error: 'تعذر تسجيل الدخول حالياً. تأكد من الاتصال بالإنترنت ثم حاول مرة أخرى.' };
     }
-  }, []);
-
-  const login = useCallback(async (pass: string) => {
-    const savedPassword = localStorage.getItem('autoserv_password') || 'admin';
-    if (pass.trim() === savedPassword) {
-      setIsLocalAuth(true);
-      localStorage.setItem('autoserv_auth_state', 'true');
-      return { success: true };
-    }
-    return {
-      success: false,
-      error: `كلمة المرور غير صحيحة. ${savedPassword === 'admin' ? '(استخدم: admin)' : ''}`.trim(),
-    };
   }, []);
 
   const logout = useCallback(async () => {
@@ -79,19 +63,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     } catch (err) {
       console.warn('Sign out warning:', err);
     }
-    setIsLocalAuth(false);
-    try {
-      localStorage.removeItem('autoserv_auth_state');
-    } catch {}
-  }, []);
-
-  const changePassword = useCallback(async (currentPass: string, newPass: string) => {
-    const savedPassword = localStorage.getItem('autoserv_password') || 'admin';
-    if (currentPass !== savedPassword) {
-      return { success: false, error: 'كلمة المرور الحالية غير صحيحة!' };
-    }
-    localStorage.setItem('autoserv_password', newPass);
-    return { success: true };
   }, []);
 
   return (
@@ -101,9 +72,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         firebaseUser,
         authReady,
         loginWithGoogle,
-        login,
         logout,
-        changePassword,
       }}
     >
       {children}
