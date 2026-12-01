@@ -138,9 +138,46 @@
         "updatedAt": { "type": "number" }
       },
       "required": ["ownerId", "message", "date", "read", "createdAt", "updatedAt"]
+    },
+    "StoreAccessConfig": {
+      "title": "StoreAccessConfig",
+      "description": "Access code configuration for joining the shared store workspace",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "accessCode": { "type": "string", "minLength": 4, "maxLength": 32 },
+        "updatedBy": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "number" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["ownerId", "accessCode", "updatedBy", "createdAt", "updatedAt"]
+    },
+    "StoreMember": {
+      "title": "StoreMember",
+      "description": "Authorized team member of the shared store workspace",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 200 },
+        "displayName": { "type": "string", "maxLength": 100 },
+        "role": { "type": "string", "enum": ["admin", "member"], "maxLength": 20 },
+        "accessCode": { "type": "string", "minLength": 4, "maxLength": 32 },
+        "createdAt": { "type": "number" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["ownerId", "uid", "email", "displayName", "role", "accessCode", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
+    "users/{userId}/config/access": {
+      "schema": "StoreAccessConfig",
+      "description": "Shared store join code configuration"
+    },
+    "users/{userId}/members/{memberId}": {
+      "schema": "StoreMember",
+      "description": "Authorized store members who have joined the shared workspace"
+    },
     "users/{userId}/profile/businessProfile": {
       "schema": "BusinessProfile",
       "description": "The user's business profile"

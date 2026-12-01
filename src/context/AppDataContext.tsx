@@ -2,7 +2,7 @@ import React, { createContext, useContext, useState, ReactNode, useMemo, useEffe
 import { db, auth } from '../lib/firebase';
 import { collection, doc, onSnapshot, setDoc, deleteDoc, writeBatch, getDocs, getDoc, query, where, type WriteBatch } from 'firebase/firestore';
 import { buildFullSystemBackup, isValidFirestoreId, type FullSystemBackup, type BackupSummary } from '../utils/backup';
-import { useAuth } from './AuthContext';
+import { useAuth, SHARED_STORE_ID, DEFAULT_STORE_ACCESS_CODE } from './AuthContext';
 
 enum OperationType {
   CREATE = 'create',
@@ -74,12 +74,6 @@ const loadStorage = <T,>(key: string, fallback: T): T => {
     return fallback;
   }
 };
-
-const SHARED_STORE_ID = 'main_store';
-const STORE_ADMIN_EMAILS = new Set([
-  'fox.tech7777@gmail.com',
-  'aa7ahmed.2007@gmail.com',
-]);
 
 const buildUserSubcollectionQuery = (
   workspaceId: string,
@@ -375,6 +369,15 @@ export type SyncNowResult = {
   error?: string;
 };
 
+export type StoreMemberRecord = {
+  uid: string;
+  email: string;
+  displayName: string;
+  role: 'admin' | 'member';
+  createdAt?: number;
+  updatedAt?: number;
+};
+
 type AppDataContextType = {
   inventory: InventoryItem[];
   categories: string[];
@@ -390,6 +393,10 @@ type AppDataContextType = {
   lastSyncError: string | null;
   cloudStats: CloudSyncStats | null;
   syncNow: () => Promise<SyncNowResult>;
+  storeAccessCode: string;
+  storeMembers: StoreMemberRecord[];
+  updateStoreAccessCode: (newCode: string) => Promise<{ success: boolean; error?: string }>;
+  removeStoreMember: (memberUid: string) => Promise<{ success: boolean; error?: string }>;
   
   addInventoryItem: (item: Omit<InventoryItem, 'id'>) => Promise<string>;
   updateInventoryItem: (id: string, item: Omit<InventoryItem, 'id'>) => Promise<void>;
@@ -441,22 +448,19 @@ type AppDataContextType = {
 const AppDataContext = createContext<AppDataContextType | undefined>(undefined);
 
 export function AppDataProvider({ children }: { children: ReactNode }) {
-  const { firebaseUser, authReady } = useAuth();
+  const { firebaseUser, authReady, isStoreAdmin, hasStoreAccess } = useAuth();
   const personalUid = firebaseUser?.uid ?? null;
-  const isStoreAdmin = Boolean(
-    firebaseUser?.emailVerified &&
-      firebaseUser.email &&
-      STORE_ADMIN_EMAILS.has(firebaseUser.email.toLowerCase())
-  );
-  const uid = isStoreAdmin ? SHARED_STORE_ID : personalUid;
+  const uid = hasStoreAccess ? SHARED_STORE_ID : null;
   const syncSessionKey = uid ? `${uid}:${personalUid || ''}` : null;
-  const canUseCloud = authReady && Boolean(uid);
+  const canUseCloud = authReady && hasStoreAccess && Boolean(uid);
   const [syncStatus, setSyncStatus] = useState<'synced' | 'syncing' | 'error'>('synced');
   const [lastSyncTime, setLastSyncTime] = useState<Date | null>(null);
   const [lastSyncError, setLastSyncError] = useState<string | null>(null);
   const [cloudStats, setCloudStats] = useState<CloudSyncStats | null>(null);
   const cloudStatsRef = useRef<CloudSyncStats | null>(null);
   cloudStatsRef.current = cloudStats;
+  const [storeAccessCode, setStoreAccessCode] = useState<string>(DEFAULT_STORE_ACCESS_CODE);
+  const [storeMembers, setStoreMembers] = useState<StoreMemberRecord[]>([]);
   const [syncedSessionKey, setSyncedSessionKey] = useState<string | null>(null);
   const initialSyncedSessionRef = useRef<string | null>(null);
   const isRestoringRef = useRef(false);
@@ -620,8 +624,8 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
       let localCatDocsRaw = mergeLocalSources<Category>(current.categoriesDocs, 'doctor_tools_categories_docs');
       let localProfileSnapshot = current.businessProfile;
 
-      // Auto-migrate any data previously saved under this admin's personal UID into the unified shared main_store workspace
-      if (isStoreAdmin && personalUid && personalUid !== SHARED_STORE_ID) {
+      // Auto-migrate any data previously saved under this user's personal UID into the unified shared main_store workspace
+      if (hasStoreAccess && personalUid && personalUid !== SHARED_STORE_ID) {
         try {
           const [
             pProfileSnap,
@@ -1138,7 +1142,7 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     } finally {
       isSyncingRef.current = false;
     }
-  }, [canUseCloud, isStoreAdmin, personalUid, syncSessionKey, uid]);
+  }, [canUseCloud, hasStoreAccess, isStoreAdmin, personalUid, syncSessionKey, uid]);
 
   // Initial safe reconciliation once per authenticated session (runs BEFORE live listeners attach)
   useEffect(() => {
@@ -2523,6 +2527,114 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     [canUseCloud, isStoreAdmin, uid]
   );
 
+  // Admin-only listeners for Store Access Code & Authorized Members list
+  useEffect(() => {
+    if (!canUseCloud || !isStoreAdmin) {
+      setStoreMembers([]);
+      return;
+    }
+
+    let active = true;
+    const accessConfigRef = doc(db, 'users', SHARED_STORE_ID, 'config', 'access');
+
+    getDoc(accessConfigRef)
+      .then((snap) => {
+        if (!active) return;
+        const existingCode = snap.exists() && typeof snap.data()?.accessCode === 'string' ? snap.data().accessCode : null;
+        if (existingCode && existingCode !== '2026') {
+          setStoreAccessCode(existingCode);
+        } else {
+          const now = Date.now();
+          const createdAt = snap.exists() ? safeTimestamp(snap.data()?.createdAt, now) : now;
+          setDoc(accessConfigRef, {
+            ownerId: SHARED_STORE_ID,
+            accessCode: DEFAULT_STORE_ACCESS_CODE,
+            updatedBy: (firebaseUser?.email || 'admin').slice(0, 200),
+            createdAt,
+            updatedAt: now,
+          }).catch(() => {});
+          setStoreAccessCode(DEFAULT_STORE_ACCESS_CODE);
+        }
+      })
+      .catch(() => {});
+
+    const unsubMembers = onSnapshot(
+      query(collection(db, 'users', SHARED_STORE_ID, 'members'), where('ownerId', '==', SHARED_STORE_ID)),
+      (snap) => {
+        if (!active) return;
+        const list = snap.docs
+          .map((d) => {
+            const data = d.data();
+            return {
+              uid: d.id,
+              email: typeof data.email === 'string' ? data.email : '',
+              displayName: typeof data.displayName === 'string' ? data.displayName : 'مستخدم',
+              role: data.role === 'admin' ? 'admin' : 'member',
+              createdAt: typeof data.createdAt === 'number' ? data.createdAt : undefined,
+              updatedAt: typeof data.updatedAt === 'number' ? data.updatedAt : undefined,
+            } as StoreMemberRecord;
+          })
+          .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+        setStoreMembers(list);
+      },
+      (err) => {
+        handleFirestoreError(err, OperationType.LIST, `users/${SHARED_STORE_ID}/members`);
+      }
+    );
+
+    return () => {
+      active = false;
+      try { unsubMembers(); } catch {}
+    };
+  }, [canUseCloud, firebaseUser?.email, isStoreAdmin]);
+
+  const updateStoreAccessCode = useCallback(
+    async (rawCode: string): Promise<{ success: boolean; error?: string }> => {
+      if (!canUseCloud || !isStoreAdmin) {
+        return { success: false, error: 'هذه الصلاحية متاحة لمدير النظام فقط.' };
+      }
+      const trimmed = rawCode.trim();
+      if (trimmed.length < 4 || trimmed.length > 32) {
+        return { success: false, error: 'كود السيستم يجب أن يتكون من 4 إلى 32 حرفاً أو رقماً.' };
+      }
+      try {
+        const now = Date.now();
+        const accessConfigRef = doc(db, 'users', SHARED_STORE_ID, 'config', 'access');
+        const snap = await getDoc(accessConfigRef);
+        const createdAt = snap.exists() ? safeTimestamp(snap.data()?.createdAt, now) : now;
+        await setDoc(accessConfigRef, {
+          ownerId: SHARED_STORE_ID,
+          accessCode: trimmed,
+          updatedBy: (firebaseUser?.email || 'admin').slice(0, 200),
+          createdAt,
+          updatedAt: now,
+        });
+        setStoreAccessCode(trimmed);
+        return { success: true };
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, `users/${SHARED_STORE_ID}/config/access`);
+        return { success: false, error: 'تعذر تحديث كود السيستم حالياً.' };
+      }
+    },
+    [canUseCloud, firebaseUser?.email, isStoreAdmin]
+  );
+
+  const removeStoreMember = useCallback(
+    async (memberUid: string): Promise<{ success: boolean; error?: string }> => {
+      if (!canUseCloud || !isStoreAdmin || !isValidFirestoreId(memberUid)) {
+        return { success: false, error: 'تعذر إزالة هذا الحساب.' };
+      }
+      try {
+        await deleteDoc(doc(db, 'users', SHARED_STORE_ID, 'members', memberUid));
+        return { success: true };
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `users/${SHARED_STORE_ID}/members/${memberUid}`);
+        return { success: false, error: 'تعذر إلغاء صلاحية الحساب حالياً.' };
+      }
+    },
+    [canUseCloud, isStoreAdmin]
+  );
+
   const contextValue = useMemo(() => ({
     inventory,
     categories,
@@ -2538,6 +2650,10 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     lastSyncError,
     cloudStats,
     syncNow,
+    storeAccessCode,
+    storeMembers,
+    updateStoreAccessCode,
+    removeStoreMember,
     addInventoryItem,
     updateInventoryItem,
     deleteInventoryItem,
@@ -2575,6 +2691,10 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     lastSyncError,
     cloudStats,
     syncNow,
+    storeAccessCode,
+    storeMembers,
+    updateStoreAccessCode,
+    removeStoreMember,
     addInventoryItem,
     updateInventoryItem,
     deleteInventoryItem,

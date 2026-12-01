@@ -1,10 +1,11 @@
 # Security Specification for Doctor Tools
 
 ## 1. Data Invariants
-- Shared store data lives under `/users/main_store/*` (`ownerId == 'main_store'`) and is strictly accessible only to verified store admin accounts (`fox.tech7777@gmail.com` and `aa7ahmed.2007@gmail.com`, both requiring `request.auth.token.email_verified == true`).
-- Any other authenticated user's records are strictly isolated under `/users/{userId}/*`, where `ownerId == userId == request.auth.uid`.
+- Shared store data lives under `/users/main_store/*` (`ownerId == 'main_store'`) and is strictly accessible only to verified store admins (`fox.tech7777@gmail.com`, `aa7ahmed.2007@gmail.com`, `doctortools21@gmail.com`, `amarreda821@gmail.com`) or verified store members present in `/users/main_store/members/{uid}`.
+- Any verified Google user can join `/users/main_store/members/{uid}` with `role == 'member'` ONLY by supplying the valid System Access Code verified server-side against `/users/main_store/config/access` (bootstrap default `'22276'` before custom configuration). Self-assigning `role == 'admin'` is strictly blocked.
+- Only verified store admins can read/update `/users/main_store/config/access`, list all members, or revoke any member (revocation causes instant, synchronous loss of all store access).
 - All write operations require a signed-in user with a verified email (`request.auth != null && request.auth.token.email_verified == true`).
-- Read operations on PII and business records (`customers`, `suppliers`, `invoices`, `purchases`, `profile`) are strictly restricted to the owner (`request.auth.uid == userId`) or verified store admins.
+- Read operations on PII and business records (`customers`, `suppliers`, `invoices`, `purchases`, `profile`) are strictly restricted to the owner (`request.auth.uid == userId`), verified store admins, or authorized store members of `main_store`.
 - List queries require `resource.data.ownerId == userId` so Firestore enforces query-level ownership filtering (`where('ownerId', '==', workspaceId)`).
 - Every entity enforces strict `hasAll([...]) && hasOnly([...])` key allowlists, explicit optional field presence checks, bounded string lengths, bounded list sizes (`<= 500`), and immutable `ownerId` and `createdAt` fields.
 - Document IDs in single-document operations (`get`, `create`, `update`, `delete`) must satisfy `isValidId(id)` (`<= 128` chars matching `^[a-zA-Z0-9_\-]+$`).

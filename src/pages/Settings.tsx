@@ -22,6 +22,9 @@ import {
   ShieldCheck,
   Layers,
   Trash2,
+  KeyRound,
+  Users,
+  Copy,
 } from 'lucide-react';
 import { parseAndValidateBackup, type FullSystemBackup } from '@/src/utils/backup';
 import ConfirmDeleteModal from '@/src/components/ConfirmDeleteModal';
@@ -29,7 +32,7 @@ import ConfirmDeleteModal from '@/src/components/ConfirmDeleteModal';
 type SettingsTab = 'profile' | 'backup' | 'appearance';
 
 export default function Settings({ initialTab = 'profile' }: { initialTab?: SettingsTab }) {
-  const { firebaseUser } = useAuth();
+  const { firebaseUser, isStoreAdmin } = useAuth();
   const {
     inventory,
     categories,
@@ -43,6 +46,10 @@ export default function Settings({ initialTab = 'profile' }: { initialTab?: Sett
     lastSyncError,
     cloudStats,
     syncNow,
+    storeAccessCode,
+    storeMembers,
+    updateStoreAccessCode,
+    removeStoreMember,
     updateBusinessProfile,
     exportFullBackup,
     restoreFullBackup,
@@ -95,6 +102,39 @@ export default function Settings({ initialTab = 'profile' }: { initialTab?: Sett
     type: 'success' | 'error';
     text: string;
   } | null>(null);
+  const [newAccessCodeInput, setNewAccessCodeInput] = useState(storeAccessCode);
+  const [isSavingAccessCode, setIsSavingAccessCode] = useState(false);
+  const [accessCodeBanner, setAccessCodeBanner] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
+  const [copiedCode, setCopiedCode] = useState(false);
+
+  useEffect(() => {
+    setNewAccessCodeInput(storeAccessCode);
+  }, [storeAccessCode]);
+
+  const handleSaveAccessCode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isSavingAccessCode) return;
+    setAccessCodeBanner(null);
+    setIsSavingAccessCode(true);
+    const res = await updateStoreAccessCode(newAccessCodeInput);
+    setIsSavingAccessCode(false);
+    if (res.success) {
+      setAccessCodeBanner({ type: 'success', text: 'تم تحديث كود السيستم بنجاح.' });
+    } else {
+      setAccessCodeBanner({ type: 'error', text: res.error || 'تعذر حفظ الكود الجديد.' });
+    }
+  };
+
+  const handleCopyAccessCode = () => {
+    try {
+      navigator.clipboard.writeText(storeAccessCode);
+      setCopiedCode(true);
+      setTimeout(() => setCopiedCode(false), 2000);
+    } catch {}
+  };
 
   const [profile, setProfile] = useState({
     businessName: businessProfile.name,
@@ -490,6 +530,99 @@ export default function Settings({ initialTab = 'profile' }: { initialTab?: Sett
                   </div>
                 )}
               </div>
+
+              {/* Store Access Code & Authorized Accounts Card (Admin Only) */}
+              {isStoreAdmin && (
+                <div className="bg-[#F5F8FF] dark:bg-[#181429] border border-[#E1EAF8] dark:border-[#25203B] rounded-2xl p-5 space-y-4">
+                  <div className="space-y-1">
+                    <h4 className="font-extrabold text-base text-[#0A041A] dark:text-[#F4F7FF] flex items-center gap-2">
+                      <KeyRound className="w-5 h-5 text-[#2E74E8] dark:text-[#5496FA]" />
+                      <span>كود السيستم وربط أي جهاز أو حساب Google</span>
+                    </h4>
+                    <p className="text-xs text-[#47516B] dark:text-[#A1ABCA] leading-relaxed">
+                      يمكن لأي شخص الدخول بأي حساب Google على أي جهاز والوصول الفوري لنفس بيانات السيستم والمزامنة الحية بمجرد إدخال هذا الكود مرة واحدة فقط.
+                    </p>
+                  </div>
+
+                  <form onSubmit={handleSaveAccessCode} className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-center">
+                    <div className="flex-1 flex items-center gap-2 bg-white dark:bg-[#110E1E] border border-[#D4E1F5] dark:border-[#2E284A] rounded-xl px-3.5 py-2">
+                      <input
+                        type="text"
+                        dir="ltr"
+                        value={newAccessCodeInput}
+                        onChange={(e) => setNewAccessCodeInput(e.target.value)}
+                        placeholder="أدخل كود السيستم (4 أحرف على الأقل)"
+                        minLength={4}
+                        maxLength={32}
+                        className="flex-1 bg-transparent border-none outline-none text-sm font-extrabold tracking-wider text-[#0A041A] dark:text-[#F4F7FF]"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleCopyAccessCode}
+                        className="px-2.5 py-1.5 rounded-lg bg-[#EEF4FE] dark:bg-[#181429] text-[#2E74E8] dark:text-[#5496FA] text-xs font-bold flex items-center gap-1 cursor-pointer border-none"
+                      >
+                        {copiedCode ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                        <span>{copiedCode ? 'تم النسخ' : 'نسخ'}</span>
+                      </button>
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={isSavingAccessCode || newAccessCodeInput.trim() === storeAccessCode}
+                      className="px-5 py-2.5 bg-[#0A041A] dark:bg-[#5496FA] hover:bg-[#1C1730] dark:hover:bg-[#3B82F6] text-white rounded-xl font-bold text-xs sm:text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer border-none disabled:opacity-50"
+                    >
+                      <Save className="w-4 h-4" />
+                      <span>{isSavingAccessCode ? 'جاري الحفظ...' : 'تغيير الكود'}</span>
+                    </button>
+                  </form>
+
+                  {accessCodeBanner && (
+                    <div
+                      className={`p-3 rounded-xl border text-xs font-bold flex items-center gap-2 ${
+                        accessCodeBanner.type === 'success'
+                          ? 'bg-[#ECFDF5] dark:bg-emerald-950/30 border-[#A7F3D0] dark:border-emerald-900/50 text-[#0B7A55] dark:text-emerald-300'
+                          : 'bg-[#FEF2F2] dark:bg-red-950/30 border-[#FECACA] dark:border-red-900/50 text-[#DC2626] dark:text-red-300'
+                      }`}
+                    >
+                      {accessCodeBanner.type === 'success' ? (
+                        <CheckCircle2 className="w-4 h-4 shrink-0" />
+                      ) : (
+                        <XCircle className="w-4 h-4 shrink-0" />
+                      )}
+                      <span>{accessCodeBanner.text}</span>
+                    </div>
+                  )}
+
+                  {storeMembers.length > 0 && (
+                    <div className="pt-3 border-t border-[#E1EAF8] dark:border-[#25203B] space-y-2">
+                      <p className="text-xs font-bold text-[#0A041A] dark:text-[#F4F7FF] flex items-center gap-1.5">
+                        <Users className="w-4 h-4 text-[#2E74E8] dark:text-[#5496FA]" />
+                        <span>الحسابات المرتبطة بالمتجر ({storeMembers.length})</span>
+                      </p>
+                      <div className="space-y-2">
+                        {storeMembers.map((member) => (
+                          <div
+                            key={member.uid}
+                            className="flex items-center justify-between gap-3 bg-white dark:bg-[#110E1E] border border-[#E1EAF8] dark:border-[#25203B] rounded-xl px-3.5 py-2.5"
+                          >
+                            <div className="min-w-0">
+                              <p className="text-xs font-bold text-[#0A041A] dark:text-[#F4F7FF] truncate">{member.displayName}</p>
+                              <p dir="ltr" className="text-[11px] text-[#47516B] dark:text-[#A1ABCA] truncate text-right">{member.email}</p>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => removeStoreMember(member.uid)}
+                              className="px-2.5 py-1.5 rounded-lg bg-[#FEF2F2] dark:bg-red-950/30 hover:bg-[#FEE2E2] text-[#DC2626] dark:text-red-400 text-xs font-bold flex items-center gap-1 cursor-pointer border-none shrink-0"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span>إلغاء</span>
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
 
               {/* Section 1: Export Full Backup */}
               <div className="bg-[#F5F8FF] dark:bg-[#181429] border border-[#E1EAF8] dark:border-[#25203B] rounded-2xl p-5 space-y-4">

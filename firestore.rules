@@ -40,23 +40,46 @@ service cloud.firestore {
     function isAdmin() {
       return isVerified() && (
         request.auth.token.email == 'fox.tech7777@gmail.com' ||
-        request.auth.token.email == 'aa7ahmed.2007@gmail.com'
+        request.auth.token.email == 'aa7ahmed.2007@gmail.com' ||
+        request.auth.token.email == 'doctortools21@gmail.com' ||
+        request.auth.token.email == 'amarreda821@gmail.com'
+      );
+    }
+
+    function isStoreMember() {
+      return isVerified() && exists(/databases/$(database)/documents/users/main_store/members/$(request.auth.uid));
+    }
+
+    function isMainStoreAuthorized(userId) {
+      return userId == 'main_store' && (isAdmin() || isStoreMember());
+    }
+
+    function hasValidStoreAccessCode(code) {
+      return code is string && code.size() >= 4 && code.size() <= 32 && (
+        (exists(/databases/$(database)/documents/users/main_store/config/access)
+          && (
+            (get(/databases/$(database)/documents/users/main_store/config/access).data.accessCode != '2026'
+              && get(/databases/$(database)/documents/users/main_store/config/access).data.accessCode == code)
+            || (get(/databases/$(database)/documents/users/main_store/config/access).data.accessCode == '2026'
+              && code == '22276')
+          ))
+        || (!exists(/databases/$(database)/documents/users/main_store/config/access) && code == '22276')
       );
     }
 
     function isOwnerOrAdmin(userId) {
-      return isOwner(userId) || isAdmin();
+      return isOwner(userId) || isAdmin() || isMainStoreAuthorized(userId);
     }
 
     function isVerifiedOwnerOrAdmin(userId) {
-      return isVerifiedOwner(userId) || isAdmin();
+      return isVerifiedOwner(userId) || isAdmin() || isMainStoreAuthorized(userId);
     }
 
     function matchesOwner(data, userId) {
       return data.ownerId is string
         && isValidId(data.ownerId)
         && data.ownerId == userId
-        && (data.ownerId == request.auth.uid || isAdmin());
+        && (data.ownerId == request.auth.uid || isAdmin() || isMainStoreAuthorized(userId));
     }
 
     // --- Entity Validation Helpers ---
@@ -164,8 +187,63 @@ service cloud.firestore {
         && data.updatedAt is number && data.updatedAt > 0;
     }
 
+    function isValidStoreAccessConfig(data, userId) {
+      return data.keys().hasAll(['ownerId', 'accessCode', 'updatedBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'accessCode', 'updatedBy', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && isValidId(data.ownerId) && data.ownerId == userId && userId == 'main_store'
+        && data.accessCode is string && data.accessCode.size() >= 4 && data.accessCode.size() <= 32
+        && data.updatedBy is string && data.updatedBy.size() <= 200
+        && data.createdAt is number && data.createdAt > 0
+        && data.updatedAt is number && data.updatedAt > 0;
+    }
+
+    function isValidStoreMember(data, userId, memberId) {
+      return data.keys().hasAll(['ownerId', 'uid', 'email', 'displayName', 'role', 'accessCode', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'uid', 'email', 'displayName', 'role', 'accessCode', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && isValidId(data.ownerId) && data.ownerId == userId && userId == 'main_store'
+        && data.uid is string && isValidId(data.uid) && data.uid == memberId
+        && data.email is string && data.email.size() <= 200
+        && data.displayName is string && data.displayName.size() <= 100
+        && data.role is string && data.role.size() <= 20 && data.role in ['admin', 'member']
+        && data.accessCode is string && data.accessCode.size() >= 4 && data.accessCode.size() <= 32
+        && data.createdAt is number && data.createdAt > 0
+        && data.updatedAt is number && data.updatedAt > 0;
+    }
+
     // --- Collections Matching ---
     match /users/{userId} {
+
+      // Shared Store Access Code Configuration (Admin Only)
+      match /config/access {
+        allow get: if isValidId(userId) && userId == 'main_store' && isAdmin();
+        allow create: if isValidId(userId) && userId == 'main_store' && isAdmin()
+          && isValidStoreAccessConfig(incoming(), userId);
+        allow update: if isValidId(userId) && userId == 'main_store' && isAdmin()
+          && isValidStoreAccessConfig(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt;
+      }
+
+      // Shared Store Authorized Members Registry
+      match /members/{memberId} {
+        allow get: if isValidId(userId) && userId == 'main_store' && isValidId(memberId)
+          && (isAdmin() || (isVerified() && request.auth.uid == memberId));
+        allow list: if isValidId(userId) && userId == 'main_store' && isAdmin()
+          && resource.data.ownerId == 'main_store';
+        allow create: if isValidId(userId) && userId == 'main_store' && isValidId(memberId)
+          && isValidStoreMember(incoming(), userId, memberId)
+          && (
+            isAdmin() ||
+            (isVerified() && request.auth.uid == memberId && incoming().role == 'member' && hasValidStoreAccessCode(incoming().accessCode))
+          );
+        allow update: if isValidId(userId) && userId == 'main_store' && isValidId(memberId)
+          && isAdmin()
+          && isValidStoreMember(incoming(), userId, memberId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt;
+        allow delete: if isValidId(userId) && userId == 'main_store' && isValidId(memberId) && isAdmin();
+      }
 
       // Business Profile Document
       match /profile/businessProfile {

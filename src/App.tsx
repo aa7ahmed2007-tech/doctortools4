@@ -13,31 +13,31 @@ import { AuthProvider, useAuth } from './context/AuthContext';
 import { AppDataProvider } from './context/AppDataContext';
 import { ThemeProvider } from './context/ThemeContext';
 
+function FullScreenSpinner() {
+  return (
+    <div className="min-h-screen flex items-center justify-center bg-[#F5F8FF] dark:bg-[#090712]">
+      <div className="w-8 h-8 border-4 border-[#5496FA] border-t-transparent rounded-full animate-spin" />
+    </div>
+  );
+}
+
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
-  const { isAuthenticated, authReady } = useAuth();
-  if (!authReady) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-[#F5F8FF] dark:bg-[#090712]">
-        <div className="w-8 h-8 border-4 border-[#5496FA] border-t-transparent rounded-full animate-spin" />
-      </div>
-    );
+  const { isAuthenticated, authReady, membershipReady, hasStoreAccess } = useAuth();
+  if (!authReady || (isAuthenticated && !membershipReady)) {
+    return <FullScreenSpinner />;
   }
-  if (!isAuthenticated) return <Navigate to="/login" replace />;
+  if (!isAuthenticated || !hasStoreAccess) return <Navigate to="/login" replace />;
   return <>{children}</>;
 }
 
 function AppRoutes() {
-  const { isAuthenticated, authReady } = useAuth();
-  if (!authReady) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-[#F5F8FF] dark:bg-[#090712]">
-        <div className="w-8 h-8 border-4 border-[#5496FA] border-t-transparent rounded-full animate-spin" />
-      </div>
-    );
+  const { isAuthenticated, authReady, membershipReady, hasStoreAccess } = useAuth();
+  if (!authReady || (isAuthenticated && !membershipReady)) {
+    return <FullScreenSpinner />;
   }
   return (
     <Routes>
-      <Route path="/login" element={isAuthenticated ? <Navigate to="/" replace /> : <Login />} />
+      <Route path="/login" element={isAuthenticated && hasStoreAccess ? <Navigate to="/" replace /> : <Login />} />
       
       <Route path="/" element={<ProtectedRoute><Layout /></ProtectedRoute>}>
         <Route index element={<Dashboard />} />
