@@ -1,6 +1,7 @@
 import React from 'react';
 import { Invoice, Customer, InventoryItem, BusinessProfile } from '@/src/context/AppDataContext';
 import { MapPin, Phone, ShieldCheck } from 'lucide-react';
+import { formatArabicTime } from '../utils/dateTime';
 
 type InvoicePrintProps = {
   invoice: Invoice;
@@ -77,8 +78,9 @@ export default function InvoicePrint({ invoice, customer, inventory, profile }: 
               <h2 className="text-2xl font-extrabold text-[#0A041A]" style={{ color: '#0A041A', fontSize: '24px', fontWeight: 800 }}>{invoice.isQuote ? 'عرض سعر رقم' : 'فاتورة رقم'}</h2>
               <p className="font-mono text-lg font-black text-[#5496FA] mt-0.5 tracking-wider" dir="ltr" style={{ color: '#5496FA', fontSize: '18px', fontWeight: 900 }}>#{invoice.invoiceNumber}</p>
             </div>
-            <div className="text-left mt-1 text-[#47516B]" style={{ color: '#47516B' }}>
+            <div className="text-left mt-1 text-[#47516B] space-y-0.5" style={{ color: '#47516B' }}>
               <p className="text-xs font-semibold">التاريخ: <span className="font-bold text-[#0A041A] font-mono" style={{ color: '#0A041A' }}>{new Date(invoice.date).toLocaleDateString('ar-EG', { year: 'numeric', month: 'long', day: 'numeric' })}</span></p>
+              <p className="text-xs font-semibold">الوقت: <span className="font-bold text-[#0A041A] font-mono" style={{ color: '#0A041A' }}>{formatArabicTime(invoice.date)}</span></p>
             </div>
           </div>
         </div>

@@ -2,6 +2,7 @@ import React, { useMemo } from 'react';
 import { useAppData } from '@/src/context/AppDataContext';
 import { Package, FileText, ArrowUpRight, TrendingDown, Wallet, CreditCard, AlertTriangle, ArrowLeft } from 'lucide-react';
 import { Link } from 'react-router-dom';
+import { formatArabicDateTime, parseFlexibleDate } from '../utils/dateTime';
 
 export default function Dashboard() {
   const { inventory, invoices, customers, businessProfile } = useAppData();
@@ -13,7 +14,10 @@ export default function Dashboard() {
   }, [customers]);
 
   const { todaySales, todayDebt, todayCash, allTimeDebt, lowStockCount, recentInvoices } = useMemo(() => {
-    const todayStr = new Date().toISOString().split('T')[0];
+    const now = new Date();
+    const todayYear = now.getFullYear();
+    const todayMonth = now.getMonth();
+    const todayDate = now.getDate();
     
     let sales = 0;
     let debt = 0;
@@ -21,7 +25,14 @@ export default function Dashboard() {
 
     for (let i = 0; i < invoices.length; i++) {
       const inv = invoices[i];
-      if (inv.date && inv.date.startsWith(todayStr)) {
+      if (inv.isQuote) continue;
+      const invDate = parseFlexibleDate(inv.date);
+      if (
+        invDate &&
+        invDate.getFullYear() === todayYear &&
+        invDate.getMonth() === todayMonth &&
+        invDate.getDate() === todayDate
+      ) {
         sales += inv.total || 0;
         debt += ((inv.total || 0) - (inv.paid || 0));
         cash += inv.paid || 0;
@@ -169,8 +180,7 @@ export default function Dashboard() {
                   const customerName = inv.customCustomerName || customerMap.get(inv.customerId) || 'عميل نقدي';
                   const isFullyPaid = inv.paid >= inv.total;
                   const isPartiallyPaid = inv.paid > 0 && inv.paid < inv.total;
-                  const dateStr = new Date(inv.date);
-                  const formattedDate = `${dateStr.getDate().toString().padStart(2, '0')}/${(dateStr.getMonth()+1).toString().padStart(2, '0')}/${dateStr.getFullYear()}`;
+                  const formattedDate = formatArabicDateTime(inv.date);
 
                   return (
                     <div 
@@ -218,7 +228,7 @@ export default function Dashboard() {
                      <tr>
                         <th className="py-3.5 px-6 font-bold whitespace-nowrap">رقم الفاتورة</th>
                         <th className="py-3.5 px-6 font-bold whitespace-nowrap">العميل</th>
-                        <th className="py-3.5 px-6 font-bold whitespace-nowrap">التاريخ</th>
+                        <th className="py-3.5 px-6 font-bold whitespace-nowrap">التاريخ والوقت</th>
                         <th className="py-3.5 px-6 font-bold text-center whitespace-nowrap">طريقة الدفع</th>
                         <th className="py-3.5 px-6 font-bold text-left whitespace-nowrap">المبلغ الإجمالي</th>
                      </tr>
@@ -228,15 +238,13 @@ export default function Dashboard() {
                        const customerName = inv.customCustomerName || customerMap.get(inv.customerId) || 'عميل نقدي';
                        const isFullyPaid = inv.paid >= inv.total;
                        const isPartiallyPaid = inv.paid > 0 && inv.paid < inv.total;
-                       const dateStr = new Date(inv.date);
-                       
-                       const formattedDate = `${dateStr.getHours().toString().padStart(2, '0')}:${dateStr.getMinutes().toString().padStart(2, '0')} ${dateStr.getDate().toString().padStart(2, '0')}/${(dateStr.getMonth()+1).toString().padStart(2, '0')}/${dateStr.getFullYear()}`;
+                       const formattedDate = formatArabicDateTime(inv.date);
 
                        return (
                          <tr key={inv.id} className="hover:bg-[#F5F8FF] dark:hover:bg-[#181429] transition-colors">
                            <td className="py-3.5 px-6 font-bold text-[#2E74E8] dark:text-[#5496FA] tabular-nums">SA-{inv.invoiceNumber}</td>
                            <td className="py-3.5 px-6 font-bold text-[#0A041A] dark:text-[#F4F7FF]">{customerName}</td>
-                           <td className="py-3.5 px-6 text-[#78839E] dark:text-[#7781A3] tabular-nums text-right" dir="ltr">{formattedDate}</td>
+                           <td className="py-3.5 px-6 text-[#78839E] dark:text-[#7781A3] tabular-nums whitespace-nowrap">{formattedDate}</td>
                            <td className="py-3.5 px-6 text-center">
                              {isFullyPaid ? (
                                <span className="px-2.5 py-1 bg-[#ECFDF5] dark:bg-emerald-500/12 text-[#0F9D6E] dark:text-emerald-400 rounded-lg text-xs font-bold">نقدي</span>

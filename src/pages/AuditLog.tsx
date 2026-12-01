@@ -1,6 +1,7 @@
 import React, { useMemo } from 'react';
 import { useAppData } from '@/src/context/AppDataContext';
 import { History, ArrowDownLeft, ArrowUpRight } from 'lucide-react';
+import { formatArabicDateTime } from '../utils/dateTime';
 
 export default function AuditLog() {
   const { invoices, purchases, customers, suppliers } = useAppData();
@@ -8,27 +9,34 @@ export default function AuditLog() {
   const transactions = useMemo(() => {
     const list = [];
     
-    // Invoices (Sales)
+    // Invoices (Sales, Quotes, Customer Payments)
     for (const inv of invoices) {
       const c = customers.find(x => x.id === inv.customerId);
+      const isPayment = !inv.isQuote && inv.items.length === 0 && inv.total === 0;
+      const title = isPayment
+        ? `سداد دفعة من عميل (${inv.invoiceNumber})`
+        : inv.isQuote
+          ? `عرض سعر رقم ${inv.invoiceNumber}`
+          : `فاتورة بيع صادرة رقم ${inv.invoiceNumber}`;
       list.push({
         id: `INV-${inv.id}`,
         type: 'sale',
-        title: `فاتورة بيع صادرة رقم ${inv.invoiceNumber}`,
-        entity: c?.name || 'عميل محذوف',
+        title,
+        entity: inv.isQuote && inv.customCustomerName ? inv.customCustomerName : (c?.name || 'عميل نقدي'),
         date: new Date(inv.date),
         total: inv.total,
         paid: inv.paid
       });
     }
 
-    // Purchases
+    // Purchases & Supplier Payments
     for (const pur of purchases) {
       const s = suppliers.find(x => x.id === pur.supplierId);
+      const isPayment = pur.items.length === 0 && pur.total === 0;
       list.push({
         id: `PUR-${pur.id}`,
         type: 'purchase',
-        title: 'عملية توريد / شراء',
+        title: isPayment ? 'سند صرف / سداد لمورد' : 'عملية توريد / شراء',
         entity: s?.name || 'مورد محذوف',
         date: new Date(pur.date),
         total: pur.total,
@@ -64,7 +72,7 @@ export default function AuditLog() {
                   <div>
                     <h4 className="font-bold text-[#0A041A] dark:text-[#F4F7FF]">{tx.title}</h4>
                     <p className="text-sm font-semibold text-[#47516B] dark:text-[#A1ABCA] mt-0.5">{tx.entity}</p>
-                    <p className="text-xs text-[#78839E] dark:text-[#7781A3] mt-1 tabular-nums" dir="ltr">{tx.date.toLocaleString('ar-EG')}</p>
+                    <p className="text-xs text-[#78839E] dark:text-[#7781A3] mt-1 tabular-nums">{formatArabicDateTime(tx.date)}</p>
                   </div>
                 </div>
                 

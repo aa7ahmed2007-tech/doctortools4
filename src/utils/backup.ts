@@ -240,6 +240,7 @@ export function parseAndValidateBackup(rawText: string): ParsedBackupResult {
         quantity: safeNumber(it.quantity, 0),
         purchasePrice: safeNumber(it.purchasePrice, 0),
         sellPrice: safeNumber(it.sellPrice, 0),
+        ...(typeof it.date === 'string' && it.date.trim().length > 0 ? { date: safeOptionalString(it.date, '', 50) } : {}),
         createdAt,
         updatedAt,
       };
@@ -310,6 +311,7 @@ export function parseAndValidateBackup(rawText: string): ParsedBackupResult {
         name: safeString(c.name, `عميل ${idx + 1}`, 100),
         phone: safeOptionalString(c.phone, '', 50),
         balance: safeNumber(c.balance, 0),
+        ...(typeof c.date === 'string' && c.date.trim().length > 0 ? { date: safeOptionalString(c.date, '', 50) } : {}),
         createdAt,
         updatedAt,
       };
@@ -331,6 +333,7 @@ export function parseAndValidateBackup(rawText: string): ParsedBackupResult {
         name: safeString(s.name, `مورد ${idx + 1}`, 100),
         phone: safeOptionalString(s.phone, '', 50),
         balance: safeNumber(s.balance, 0),
+        ...(typeof s.date === 'string' && s.date.trim().length > 0 ? { date: safeOptionalString(s.date, '', 50) } : {}),
         createdAt,
         updatedAt,
       };

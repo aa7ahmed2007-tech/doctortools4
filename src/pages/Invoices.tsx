@@ -5,6 +5,8 @@ import { useAppData } from '@/src/context/AppDataContext';
 import InvoicePrint from '../components/InvoicePrint';
 import { captureElementToCanvas } from '../utils/canvasCapture';
 import ConfirmDeleteModal from '../components/ConfirmDeleteModal';
+import DateTimeField from '../components/DateTimeField';
+import { toDateTimeLocalValue, fromDateTimeLocalValue, formatArabicDateTime } from '../utils/dateTime';
 
 export default function Invoices() {
   const { invoices, customers, inventory, businessProfile, createInvoice, updateInvoice, deleteInvoice, addCustomer } = useAppData();
@@ -21,6 +23,7 @@ export default function Invoices() {
 
   // Form State
   const [isQuote, setIsQuote] = useState(false);
+  const [invoiceDate, setInvoiceDate] = useState<string>(() => toDateTimeLocalValue());
   const [selectedCustomerId, setSelectedCustomerId] = useState('');
   const [customerNameInput, setCustomerNameInput] = useState('');
   const [isCustomCustomer, setIsCustomCustomer] = useState(false);
@@ -354,6 +357,7 @@ export default function Invoices() {
     
     setEditingInvoiceId(invoiceId);
     setIsQuote(inv.isQuote || false);
+    setInvoiceDate(toDateTimeLocalValue(inv.date));
     if (inv.isQuote && inv.customCustomerName) {
       setSelectedCustomerId('');
       setCustomerNameInput(inv.customCustomerName);
@@ -450,7 +454,8 @@ export default function Invoices() {
             const newCustId = await addCustomer({
               name: finalCustName,
               phone: customerPhoneInput.trim(),
-              balance: 0
+              balance: 0,
+              date: fromDateTimeLocalValue(invoiceDate)
             });
             targetCustomerId = newCustId;
           } catch (custErr) {
@@ -488,8 +493,9 @@ export default function Invoices() {
 
     try {
       const isEdit = !!(editingInvoiceId && activeInvoice);
+      const chosenIsoDate = fromDateTimeLocalValue(invoiceDate);
       const invoicePayload: any = {
-        date: isEdit ? activeInvoice.date : new Date().toISOString(),
+        date: chosenIsoDate,
         customerId: targetCustomerId,
         items: mappedItems,
         total: finalTotal,
@@ -520,6 +526,7 @@ export default function Invoices() {
   const resetForm = () => {
     setEditingInvoiceId(null);
     setIsQuote(false);
+    setInvoiceDate(toDateTimeLocalValue());
     setSelectedCustomerId('');
     setCustomerNameInput('');
     setIsCustomCustomer(false);
@@ -646,6 +653,14 @@ export default function Invoices() {
                       </button>
                     </div>
                   </div>
+
+                  {/* Invoice Date & Time */}
+                  <DateTimeField
+                    label={isQuote ? 'تاريخ ووقت عرض السعر' : 'تاريخ ووقت الفاتورة'}
+                    value={invoiceDate}
+                    onChange={setInvoiceDate}
+                    required
+                  />
 
                   <div className="space-y-1.5">
                     <label className="text-xs sm:text-sm font-bold text-[#47516B] dark:text-[#A1ABCA] block">اسم العميل</label>
@@ -1036,7 +1051,7 @@ export default function Invoices() {
                             {customerName}
                           </h4>
                           <p className="text-xs text-[#78839E] dark:text-[#A1ABCA] mt-0.5 tabular-nums">
-                            {new Date(inv.date).toLocaleDateString('ar-EG')}
+                            {formatArabicDateTime(inv.date)}
                           </p>
                         </div>
 
@@ -1104,7 +1119,7 @@ export default function Invoices() {
                 <thead className="bg-[#EEF4FE]/70 dark:bg-[#181429] text-xs font-bold text-[#47516B] dark:text-[#A1ABCA] tracking-wide">
                   <tr>
                     <th className="px-6 py-4">رقم الفاتورة</th>
-                    <th className="px-6 py-4">التاريخ</th>
+                    <th className="px-6 py-4">التاريخ والوقت</th>
                     <th className="px-6 py-4">العميل</th>
                     <th className="px-6 py-4">الإجمالي (ج.م)</th>
                     <th className="px-6 py-4">المدفوع (ج.م)</th>
@@ -1125,7 +1140,7 @@ export default function Invoices() {
                       return (
                         <tr key={inv.id} className="hover:bg-[#F5F8FF]/70 dark:hover:bg-[#181429]/60 transition-colors">
                           <td className="px-6 py-4 font-extrabold text-[#2E74E8] dark:text-[#5496FA] tabular-nums">#{inv.invoiceNumber}</td>
-                          <td className="px-6 py-4 text-[#47516B] dark:text-[#A1ABCA] tabular-nums">{new Date(inv.date).toLocaleDateString()}</td>
+                          <td className="px-6 py-4 text-[#47516B] dark:text-[#A1ABCA] tabular-nums whitespace-nowrap">{formatArabicDateTime(inv.date)}</td>
                           <td className="px-6 py-4 font-bold text-[#0A041A] dark:text-[#F4F7FF]">
                             {customerName}
                             {inv.isQuote && <span className="mr-2 text-[10px] bg-[#FAB55A]/20 text-[#0A041A] dark:text-[#FAB55A] px-2 py-0.5 rounded-md font-bold">عرض سعر</span>}

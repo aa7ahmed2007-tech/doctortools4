@@ -3,6 +3,8 @@ import { Plus, Filter, Search, Edit, Trash2, X, PackageOpen, LayoutGrid, Eye, Pr
 import { useAppData, InventoryItem } from '@/src/context/AppDataContext';
 import Barcode from 'react-barcode';
 import ConfirmDeleteModal from '../components/ConfirmDeleteModal';
+import DateTimeField from '../components/DateTimeField';
+import { toDateTimeLocalValue, fromDateTimeLocalValue, formatArabicDateTime, getRecordTimestamp } from '../utils/dateTime';
 
 export default function Inventory() {
   const { inventory, categories, addInventoryItem, updateInventoryItem, deleteInventoryItem, addCategory, removeCategory } = useAppData();
@@ -30,8 +32,9 @@ export default function Inventory() {
     quantity: number | string;
     purchasePrice: number | string;
     sellPrice: number | string;
+    date: string;
   }>({
-    code: '', name: '', brand: '', compatibleCars: '', category: '', storageLocation: '', quantity: '', purchasePrice: '', sellPrice: ''
+    code: '', name: '', brand: '', compatibleCars: '', category: '', storageLocation: '', quantity: '', purchasePrice: '', sellPrice: '', date: toDateTimeLocalValue()
   });
 
   const [newCatName, setNewCatName] = useState('');
@@ -58,8 +61,8 @@ export default function Inventory() {
     const term = searchTerm.trim().toLowerCase();
     const hasCategoryFilter = selectedCategory !== 'الكل';
 
-    // Always sort by createdAt descending (newest added first at the top)
-    const baseList = [...inventory].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+    // Always sort by effective record date descending (newest added first at the top)
+    const baseList = [...inventory].sort((a, b) => getRecordTimestamp(b) - getRecordTimestamp(a));
 
     if (!term && !hasCategoryFilter) return baseList;
 
@@ -94,7 +97,8 @@ export default function Inventory() {
       storageLocation: '',
       quantity: '',
       purchasePrice: '',
-      sellPrice: ''
+      sellPrice: '',
+      date: toDateTimeLocalValue()
     });
     setError('');
     setIsModalOpen(true);
@@ -104,10 +108,16 @@ export default function Inventory() {
   const openEdit = (item: InventoryItem) => {
     setEditingItem(item);
     setFormData({
-      ...item,
+      code: item.code,
+      name: item.name,
+      brand: item.brand,
+      compatibleCars: item.compatibleCars,
+      category: item.category,
+      storageLocation: item.storageLocation,
       quantity: item.quantity === 0 ? '' : item.quantity,
       purchasePrice: item.purchasePrice === 0 ? '' : item.purchasePrice,
       sellPrice: item.sellPrice === 0 ? '' : item.sellPrice,
+      date: toDateTimeLocalValue(item.date || item.createdAt),
     });
     setError('');
     setIsModalOpen(true);
@@ -170,6 +180,7 @@ export default function Inventory() {
       quantity: Number(formData.quantity) || 0,
       purchasePrice: Number(formData.purchasePrice) || 0,
       sellPrice: Number(formData.sellPrice) || 0,
+      date: fromDateTimeLocalValue(formData.date),
     };
 
     try {
@@ -545,6 +556,13 @@ export default function Inventory() {
                     <span className="text-xs font-bold text-[#2E74E8] dark:text-[#5496FA]">ج.م</span>
                   </div>
                 </div>
+
+                <DateTimeField
+                  label="تاريخ ووقت الإضافة"
+                  value={formData.date}
+                  onChange={(val) => setFormData({ ...formData, date: val })}
+                  className="sm:col-span-2"
+                />
               </div>
 
               <div className="pt-6 flex justify-end gap-3">
@@ -663,6 +681,10 @@ export default function Inventory() {
                  <div className="p-3 bg-[#EEF4FE] dark:bg-[#181429] rounded-xl border border-[#5496FA]/30">
                    <p className="text-[#2E74E8] dark:text-[#5496FA] font-bold mb-1 text-xs">سعر البيع</p>
                    <p className="font-extrabold text-[#2E74E8] dark:text-[#5496FA] tabular-nums text-base">{viewingItem.sellPrice} ج.م</p>
+                 </div>
+                 <div className="col-span-2 p-3 bg-[#F5F8FF] dark:bg-[#181429] rounded-xl border border-[#E1EAF8] dark:border-[#25203B] flex items-center justify-between">
+                   <p className="text-[#78839E] dark:text-[#A1ABCA] font-bold text-xs">تاريخ ووقت الإضافة</p>
+                   <p className="font-bold text-[#0A041A] dark:text-[#F4F7FF] tabular-nums text-xs">{formatArabicDateTime(viewingItem.date || viewingItem.createdAt)}</p>
                  </div>
               </div>
               

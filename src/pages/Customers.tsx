@@ -3,6 +3,8 @@ import { Plus, Search, Users as UsersIcon, X, History, User, Banknote, Edit2, Tr
 import { useAppData, Customer } from '@/src/context/AppDataContext';
 import { captureElementToCanvas } from '../utils/canvasCapture';
 import ConfirmDeleteModal from '../components/ConfirmDeleteModal';
+import DateTimeField from '../components/DateTimeField';
+import { toDateTimeLocalValue, fromDateTimeLocalValue, formatArabicDateTime, getRecordTimestamp } from '../utils/dateTime';
 
 export default function Customers() {
   const { customers, invoices, inventory, addCustomer, updateCustomer, deleteCustomer, recordCustomerPayment, businessProfile } = useAppData();
@@ -14,19 +16,21 @@ export default function Customers() {
   
   const [paymentCustomer, setPaymentCustomer] = useState<Customer | null>(null);
   const [paymentAmount, setPaymentAmount] = useState<number | ''>('');
+  const [paymentDate, setPaymentDate] = useState<string>(() => toDateTimeLocalValue());
   const [isGeneratingImage, setIsGeneratingImage] = useState(false);
   
   const [newCustomer, setNewCustomer] = useState<{
     name: string;
     phone: string;
     balance: number | string;
+    date: string;
   }>({
-    name: '', phone: '', balance: ''
+    name: '', phone: '', balance: '', date: toDateTimeLocalValue()
   });
 
   const filteredCustomers = useMemo(() => {
     const term = searchTerm.trim().toLowerCase();
-    const baseList = [...customers].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+    const baseList = [...customers].sort((a, b) => getRecordTimestamp(b) - getRecordTimestamp(a));
     if (!term) return baseList;
     return baseList.filter(c => 
       (c.name && c.name.toLowerCase().includes(term)) || 
@@ -42,6 +46,7 @@ export default function Customers() {
         name: newCustomer.name,
         phone: newCustomer.phone,
         balance: Number(newCustomer.balance) || 0,
+        date: fromDateTimeLocalValue(newCustomer.date),
       };
       if (editingCustomer) {
         await updateCustomer(editingCustomer.id, payload);
@@ -58,7 +63,7 @@ export default function Customers() {
   const closeModal = () => {
     setIsAddModalOpen(false);
     setEditingCustomer(null);
-    setNewCustomer({ name: '', phone: '', balance: '' });
+    setNewCustomer({ name: '', phone: '', balance: '', date: toDateTimeLocalValue() });
   };
 
   const openEditModal = (customer: Customer) => {
@@ -66,7 +71,8 @@ export default function Customers() {
     setNewCustomer({
       name: customer.name,
       phone: customer.phone,
-      balance: customer.balance === 0 ? '' : customer.balance
+      balance: customer.balance === 0 ? '' : customer.balance,
+      date: toDateTimeLocalValue(customer.date || customer.createdAt)
     });
     setIsAddModalOpen(true);
   };
@@ -95,9 +101,10 @@ export default function Customers() {
   const handlePayment = (e: React.FormEvent) => {
     e.preventDefault();
     if (paymentCustomer && paymentAmount) {
-      recordCustomerPayment(paymentCustomer.id, Number(paymentAmount));
+      recordCustomerPayment(paymentCustomer.id, Number(paymentAmount), fromDateTimeLocalValue(paymentDate));
       setPaymentCustomer(null);
       setPaymentAmount('');
+      setPaymentDate(toDateTimeLocalValue());
     }
   };
 
@@ -137,7 +144,7 @@ export default function Customers() {
     if (initialBalance !== 0 || transactions.length === 0) {
       entries.push({
         id: 'initial',
-        date: selectedCustomer.createdAt ? getFormattedDate(selectedCustomer.createdAt) : '-',
+        date: formatArabicDateTime(selectedCustomer.date || selectedCustomer.createdAt),
         description: 'رصيد مرحل (افتتاحي)',
         debit: initialBalance > 0 ? initialBalance : 0,
         credit: initialBalance < 0 ? Math.abs(initialBalance) : 0,
@@ -164,7 +171,7 @@ export default function Customers() {
 
       entries.push({
         id: inv.id,
-        date: new Date(inv.date).toLocaleDateString('ar-EG'),
+        date: formatArabicDateTime(inv.date),
         description: isPayment ? `دفعة نقدية مسددة` : `فاتورة مبيعات SA-${inv.invoiceNumber}${invoiceDetails}`,
         debit: debit,
         credit: credit,
@@ -316,7 +323,7 @@ export default function Customers() {
         <button 
           onClick={() => {
             setEditingCustomer(null);
-            setNewCustomer({ name: '', phone: '', balance: 0 });
+            setNewCustomer({ name: '', phone: '', balance: '', date: toDateTimeLocalValue() });
             setIsAddModalOpen(true);
           }}
           className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#5496FA] px-5 py-2.5 text-sm font-bold text-white transition-colors hover:bg-[#3B82F6] cursor-pointer shadow-sm shadow-[#5496FA]/25 border-none"
@@ -421,6 +428,7 @@ export default function Customers() {
                           onClick={() => {
                             setPaymentCustomer(customer);
                             setPaymentAmount(customer.balance);
+                            setPaymentDate(toDateTimeLocalValue());
                           }}
                           className="px-2.5 py-1.5 bg-[#FAB55A]/20 text-[#0A041A] dark:text-[#FAB55A] border border-[#FAB55A]/40 rounded-lg font-bold text-xs hover:bg-[#FAB55A]/30 transition-colors flex items-center gap-1 cursor-pointer"
                         >
@@ -522,6 +530,7 @@ export default function Customers() {
                                 e.stopPropagation();
                                 setPaymentCustomer(customer);
                                 setPaymentAmount(customer.balance);
+                                setPaymentDate(toDateTimeLocalValue());
                               }}
                               className="inline-flex items-center justify-center gap-2 px-3 py-2 bg-[#EEF4FE] dark:bg-[#181429] text-[#2E74E8] dark:text-[#5496FA] border border-[#D4E1F5] dark:border-[#2E284A] rounded-lg font-bold text-xs hover:bg-[#5496FA] hover:text-white transition-colors cursor-pointer"
                             >
@@ -718,6 +727,13 @@ export default function Customers() {
                 </div>
               </div>
 
+              <DateTimeField
+                label="تاريخ ووقت السداد"
+                value={paymentDate}
+                onChange={setPaymentDate}
+                required
+              />
+
               <div className="pt-4 flex justify-end gap-3 mt-2">
                 <button type="button" onClick={() => setPaymentCustomer(null)} className="px-4 py-2.5 text-sm font-bold text-[#47516B] dark:text-[#A1ABCA] bg-[#F5F8FF] dark:bg-[#181429] border border-[#E1EAF8] dark:border-[#2E284A] rounded-xl hover:bg-[#EEF4FE] dark:hover:bg-[#201B36] cursor-pointer">
                   إلغاء
@@ -764,6 +780,12 @@ export default function Customers() {
                 />
                 <p className="text-[10px] text-[#78839E] dark:text-[#A1ABCA]">الموجب يعني أن العميل مدين (عليه فلوس)، السالب معناه دائن للورشة.</p>
               </div>
+
+              <DateTimeField
+                label="تاريخ ووقت التسجيل"
+                value={newCustomer.date}
+                onChange={(val) => setNewCustomer({ ...newCustomer, date: val })}
+              />
 
               <div className="pt-4 flex justify-end gap-3 border-t border-[#E1EAF8] dark:border-[#25203B] mt-6">
                 <button type="button" onClick={closeModal} className="px-4 py-2 text-sm font-bold text-[#47516B] dark:text-[#A1ABCA] bg-[#F5F8FF] dark:bg-[#181429] border border-[#E1EAF8] dark:border-[#2E284A] rounded-xl hover:bg-[#EEF4FE] dark:hover:bg-[#201B36] cursor-pointer">

@@ -43,6 +43,7 @@
         "quantity": { "type": "number" },
         "purchasePrice": { "type": "number" },
         "sellPrice": { "type": "number" },
+        "date": { "type": "string", "maxLength": 50 },
         "createdAt": { "type": "number" },
         "updatedAt": { "type": "number" }
       },
@@ -58,6 +59,7 @@
         "name": { "type": "string", "minLength": 1, "maxLength": 100 },
         "phone": { "type": "string", "maxLength": 50 },
         "balance": { "type": "number" },
+        "date": { "type": "string", "maxLength": 50 },
         "createdAt": { "type": "number" },
         "updatedAt": { "type": "number" }
       },
@@ -72,6 +74,7 @@
         "name": { "type": "string", "minLength": 1, "maxLength": 100 },
         "phone": { "type": "string", "maxLength": 50 },
         "balance": { "type": "number" },
+        "date": { "type": "string", "maxLength": 50 },
         "createdAt": { "type": "number" },
         "updatedAt": { "type": "number" }
       },

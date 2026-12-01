@@ -88,20 +88,7 @@ export default function Settings({ initialTab = 'profile' }: { initialTab?: Sett
     title: string;
     details: string;
   } | null>(null);
-  const [showResetConfirmModal, setShowResetConfirmModal] = useState(false);
-  const [isResettingSystem, setIsResettingSystem] = useState(false);
-  const [resetCategoriesOpt, setResetCategoriesOpt] = useState(false);
-  const [resetProfileOpt, setResetProfileOpt] = useState(false);
-  const [resetStatusBanner, setResetStatusBanner] = useState<{
-    type: 'success' | 'warning' | 'error';
-    title: string;
-    details: string;
-  } | null>(null);
-  const [isVerifyingCloud, setIsVerifyingCloud] = useState(false);
-  const [cloudActionBanner, setCloudActionBanner] = useState<{
-    type: 'success' | 'error';
-    text: string;
-  } | null>(null);
+
   const [newAccessCodeInput, setNewAccessCodeInput] = useState(storeAccessCode);
   const [isSavingAccessCode, setIsSavingAccessCode] = useState(false);
   const [accessCodeBanner, setAccessCodeBanner] = useState<{
@@ -176,36 +163,7 @@ export default function Settings({ initialTab = 'profile' }: { initialTab?: Sett
     }
   };
 
-  const handleVerifyAndSyncCloud = async () => {
-    if (isVerifyingCloud) return;
-    setCloudActionBanner(null);
-    setIsVerifyingCloud(true);
-    try {
-      const res = await syncNow();
-      if (res.success && res.stats) {
-        const totalRecords =
-          res.stats.inventory +
-          res.stats.customers +
-          res.stats.suppliers +
-          res.stats.invoices +
-          res.stats.purchases;
-        setCloudActionBanner({
-          type: 'success',
-          text:
-            res.uploadedCount > 0
-              ? `تم تأكيد قاعدة البيانات بنجاح! تم رفع ${res.uploadedCount} سجل محلي وإجمالي السجلات المحفوظة سحابياً الآن ${totalRecords} سجل (${res.stats.categories} فئة).`
-              : `تم التحقق بنجاح! جميع بياناتك متطابقة ومحفوظة بأمان داخل قاعدة البيانات السحابية (${totalRecords} سجل و${res.stats.categories} فئة).`,
-        });
-      } else {
-        setCloudActionBanner({
-          type: 'error',
-          text: res.error || 'تعذر إتمام المزامنة السحابية حالياً. تأكد من الاتصال بالإنترنت ثم حاول مرة أخرى.',
-        });
-      }
-    } finally {
-      setIsVerifyingCloud(false);
-    }
-  };
+
 
   const handleDownloadBackup = () => {
     setExportSuccessMsg(null);
@@ -317,42 +275,6 @@ export default function Settings({ initialTab = 'profile' }: { initialTab?: Sett
     }
   };
 
-  const handleConfirmSystemReset = async () => {
-    if (isResettingSystem) return;
-    setIsResettingSystem(true);
-    setResetStatusBanner(null);
-
-    try {
-      const res = await resetAllSystemData({
-        resetCategories: resetCategoriesOpt,
-        resetProfile: resetProfileOpt,
-      });
-
-      if (res.cloudSynced) {
-        setResetStatusBanner({
-          type: 'success',
-          title: 'تم مسح وتصفير جميع بيانات السيستم بنجاح!',
-          details: `تم حذف ${res.deletedCloudDocs} سجل من قاعدة البيانات السحابية ومسح البيانات المحلية بالكامل.`,
-        });
-      } else {
-        setResetStatusBanner({
-          type: 'warning',
-          title: 'تم مسح البيانات محلياً فقط',
-          details: `تعذر مسح بعض السجلات من السحابة حالياً${res.cloudError ? `: ${res.cloudError}` : ''}. تأكد من الاتصال بالإنترنت وحاول مرة أخرى.`,
-        });
-      }
-      setShowResetConfirmModal(false);
-    } catch (err) {
-      setResetStatusBanner({
-        type: 'error',
-        title: 'حدث خطأ أثناء مسح البيانات',
-        details: err instanceof Error ? err.message : 'يرجى المحاولة مرة أخرى.',
-      });
-    } finally {
-      setIsResettingSystem(false);
-    }
-  };
-
   return (
     <div className="space-y-6">
       <div>
@@ -439,97 +361,7 @@ export default function Settings({ initialTab = 'profile' }: { initialTab?: Sett
                 </div>
               </div>
 
-              {/* Cloud Database & Live Sync Card */}
-              <div
-                className={`rounded-2xl border p-5 space-y-4 ${
-                  syncStatus === 'error'
-                    ? 'bg-[#FEF2F2]/70 dark:bg-red-950/20 border-[#FECACA] dark:border-red-900/50'
-                    : 'bg-[#ECFDF5]/70 dark:bg-emerald-950/20 border-[#A7F3D0] dark:border-emerald-900/50'
-                }`}
-              >
-                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-                  <div className="space-y-1.5">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <ShieldCheck className="w-5 h-5 text-[#0B7A55] dark:text-emerald-400 shrink-0" />
-                      <h4 className="font-extrabold text-base text-[#0A041A] dark:text-[#F4F7FF]">
-                        قاعدة بيانات المتجر الموحدة نشطة وتعمل تلقائياً
-                      </h4>
-                    </div>
 
-                    <p className="text-xs text-[#47516B] dark:text-[#A1ABCA] leading-relaxed">
-                      جميع الأصناف والفواتير والعملاء والموردين محفوظة في قاعدة بيانات المتجر الموحدة وتتزامن لحظياً وتلقائياً بين جميع الأجهزة ({firebaseUser?.email || 'متصل'}).
-                      {lastSyncTime && (
-                        <span className="block mt-1 font-bold text-[#0A041A] dark:text-[#F4F7FF] tabular-nums">
-                          آخر تحديث مؤكد: <span dir="ltr">{lastSyncTime.toLocaleString('ar-EG')}</span>
-                        </span>
-                      )}
-                    </p>
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={handleVerifyAndSyncCloud}
-                    disabled={isVerifyingCloud || syncStatus === 'syncing'}
-                    className="px-5 py-3 bg-[#0B7A55] hover:bg-[#096345] text-white rounded-xl font-bold text-sm flex items-center justify-center gap-2 shadow-sm transition-colors cursor-pointer shrink-0 border-none disabled:opacity-60"
-                  >
-                    <RefreshCw className={`w-4 h-4 ${isVerifyingCloud || syncStatus === 'syncing' ? 'animate-spin' : ''}`} />
-                    <span>{isVerifyingCloud || syncStatus === 'syncing' ? 'جاري التحقق والمزامنة...' : 'تأكيد ومزامنة البيانات الآن'}</span>
-                  </button>
-                </div>
-
-                {cloudStats && (
-                  <div className="pt-3 border-t border-[#A7F3D0]/70 dark:border-emerald-900/40 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 text-center">
-                    <div className="bg-white/80 dark:bg-[#110E1E] border border-[#E1EAF8] dark:border-[#25203B] rounded-xl px-2.5 py-2">
-                      <p className="text-[10px] font-bold text-[#47516B] dark:text-[#A1ABCA]">أصناف بالسحابة</p>
-                      <p className="text-sm font-extrabold text-[#0B7A55] dark:text-emerald-400 tabular-nums">{cloudStats.inventory}</p>
-                    </div>
-                    <div className="bg-white/80 dark:bg-[#110E1E] border border-[#E1EAF8] dark:border-[#25203B] rounded-xl px-2.5 py-2">
-                      <p className="text-[10px] font-bold text-[#47516B] dark:text-[#A1ABCA]">فئات بالسحابة</p>
-                      <p className="text-sm font-extrabold text-[#0B7A55] dark:text-emerald-400 tabular-nums">{cloudStats.categories}</p>
-                    </div>
-                    <div className="bg-white/80 dark:bg-[#110E1E] border border-[#E1EAF8] dark:border-[#25203B] rounded-xl px-2.5 py-2">
-                      <p className="text-[10px] font-bold text-[#47516B] dark:text-[#A1ABCA]">عملاء بالسحابة</p>
-                      <p className="text-sm font-extrabold text-[#0B7A55] dark:text-emerald-400 tabular-nums">{cloudStats.customers}</p>
-                    </div>
-                    <div className="bg-white/80 dark:bg-[#110E1E] border border-[#E1EAF8] dark:border-[#25203B] rounded-xl px-2.5 py-2">
-                      <p className="text-[10px] font-bold text-[#47516B] dark:text-[#A1ABCA]">موردون بالسحابة</p>
-                      <p className="text-sm font-extrabold text-[#0B7A55] dark:text-emerald-400 tabular-nums">{cloudStats.suppliers}</p>
-                    </div>
-                    <div className="bg-white/80 dark:bg-[#110E1E] border border-[#E1EAF8] dark:border-[#25203B] rounded-xl px-2.5 py-2">
-                      <p className="text-[10px] font-bold text-[#47516B] dark:text-[#A1ABCA]">فواتير بالسحابة</p>
-                      <p className="text-sm font-extrabold text-[#0B7A55] dark:text-emerald-400 tabular-nums">{cloudStats.invoices}</p>
-                    </div>
-                    <div className="bg-white/80 dark:bg-[#110E1E] border border-[#E1EAF8] dark:border-[#25203B] rounded-xl px-2.5 py-2">
-                      <p className="text-[10px] font-bold text-[#47516B] dark:text-[#A1ABCA]">مشتريات بالسحابة</p>
-                      <p className="text-sm font-extrabold text-[#0B7A55] dark:text-emerald-400 tabular-nums">{cloudStats.purchases}</p>
-                    </div>
-                  </div>
-                )}
-
-                {lastSyncError && (
-                  <div className="p-3 bg-[#FEF2F2] dark:bg-red-950/40 border border-[#FECACA] dark:border-red-900/50 rounded-xl text-xs font-bold text-[#DC2626] dark:text-red-300 flex items-center gap-2">
-                    <XCircle className="w-4 h-4 shrink-0" />
-                    <span>تعذر إتمام آخر عملية حفظ سحابي. اضغط "تأكيد ومزامنة البيانات الآن" لإعادة المحاولة.</span>
-                  </div>
-                )}
-
-                {cloudActionBanner && (
-                  <div
-                    className={`p-3.5 rounded-xl border text-xs font-bold flex items-center gap-2 ${
-                      cloudActionBanner.type === 'success'
-                        ? 'bg-white dark:bg-[#110E1E] border-[#A7F3D0] dark:border-emerald-900/50 text-[#0B7A55] dark:text-emerald-300'
-                        : 'bg-[#FEF2F2] dark:bg-red-950/30 border-[#FECACA] dark:border-red-900/50 text-[#DC2626] dark:text-red-300'
-                    }`}
-                  >
-                    {cloudActionBanner.type === 'success' ? (
-                      <CheckCircle2 className="w-4 h-4 shrink-0" />
-                    ) : (
-                      <XCircle className="w-4 h-4 shrink-0" />
-                    )}
-                    <span>{cloudActionBanner.text}</span>
-                  </div>
-                )}
-              </div>
 
               {/* Store Access Code & Authorized Accounts Card (Admin Only) */}
               {isStoreAdmin && (
@@ -919,74 +751,6 @@ export default function Settings({ initialTab = 'profile' }: { initialTab?: Sett
                 )}
               </div>
 
-              {/* Section 3: Wipe / Reset All System Data */}
-              <div className="bg-[#FEF2F2]/60 dark:bg-red-950/20 border border-[#FECACA] dark:border-red-900/50 rounded-2xl p-5 space-y-4">
-                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-                  <div className="space-y-1">
-                    <h4 className="font-extrabold text-base text-[#DC2626] dark:text-red-400 flex items-center gap-2">
-                      <Trash2 className="w-5 h-5 shrink-0" />
-                      <span>3. مسح وتصفير جميع بيانات السيستم</span>
-                    </h4>
-                    <p className="text-xs text-[#47516B] dark:text-[#A1ABCA] leading-relaxed">
-                      يمسح جميع الأصناف والمخزون، العملاء، الموردين، الفواتير، عروض الأسعار، والمشتريات نهائياً من الجهاز ومن قاعدة البيانات السحابية (Firebase) لتبدأ من الصفر.
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setShowResetConfirmModal(true)}
-                    disabled={isResettingSystem}
-                    className="px-5 py-3 bg-[#DC2626] hover:bg-[#B91C1C] text-white rounded-xl font-bold text-sm flex items-center justify-center gap-2 shadow-sm transition-colors cursor-pointer shrink-0 border-none disabled:opacity-60"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                    <span>مسح بيانات السيستم بالكامل</span>
-                  </button>
-                </div>
-
-                <div className="flex flex-wrap gap-4 pt-1">
-                  <label className="inline-flex items-center gap-2 text-xs font-semibold text-[#47516B] dark:text-[#A1ABCA] cursor-pointer select-none">
-                    <input
-                      type="checkbox"
-                      checked={resetCategoriesOpt}
-                      onChange={(e) => setResetCategoriesOpt(e.target.checked)}
-                      className="w-4 h-4 rounded border-[#FECACA] text-[#DC2626]"
-                    />
-                    <span>مسح الفئات والأقسام المخصصة أيضاً</span>
-                  </label>
-                  <label className="inline-flex items-center gap-2 text-xs font-semibold text-[#47516B] dark:text-[#A1ABCA] cursor-pointer select-none">
-                    <input
-                      type="checkbox"
-                      checked={resetProfileOpt}
-                      onChange={(e) => setResetProfileOpt(e.target.checked)}
-                      className="w-4 h-4 rounded border-[#FECACA] text-[#DC2626]"
-                    />
-                    <span>إعادة ضبط بيانات النشاط والشعار للافتراضي</span>
-                  </label>
-                </div>
-
-                {resetStatusBanner && (
-                  <div
-                    className={`p-4 rounded-xl border flex items-start gap-3 ${
-                      resetStatusBanner.type === 'success'
-                        ? 'bg-[#ECFDF5] dark:bg-emerald-950/30 border-[#A7F3D0] dark:border-emerald-900/50 text-[#0B7A55] dark:text-emerald-300'
-                        : resetStatusBanner.type === 'warning'
-                        ? 'bg-[#FAB55A]/15 border-[#FAB55A]/50 text-[#0A041A] dark:text-[#FAB55A]'
-                        : 'bg-[#FEF2F2] dark:bg-red-950/30 border-[#FECACA] dark:border-red-900/50 text-[#DC2626] dark:text-red-300'
-                    }`}
-                  >
-                    {resetStatusBanner.type === 'success' ? (
-                      <CheckCircle2 className="w-5 h-5 shrink-0 mt-0.5" />
-                    ) : resetStatusBanner.type === 'warning' ? (
-                      <AlertTriangle className="w-5 h-5 shrink-0 mt-0.5 text-[#FAB55A]" />
-                    ) : (
-                      <XCircle className="w-5 h-5 shrink-0 mt-0.5" />
-                    )}
-                    <div className="space-y-1">
-                      <p className="font-bold text-sm">{resetStatusBanner.title}</p>
-                      <p className="text-xs">{resetStatusBanner.details}</p>
-                    </div>
-                  </div>
-                )}
-              </div>
             </div>
           )}
           
@@ -1235,27 +999,6 @@ export default function Settings({ initialTab = 'profile' }: { initialTab?: Sett
         </div>
       </div>
 
-      <ConfirmDeleteModal
-        isOpen={showResetConfirmModal}
-        onClose={() => !isResettingSystem && setShowResetConfirmModal(false)}
-        onConfirm={handleConfirmSystemReset}
-        isDeleting={isResettingSystem}
-        title="تأكيد مسح وتصفير بيانات السيستم بالكامل"
-        message="هل أنت متأكد من رغبتك في مسح جميع بيانات النظام نهائياً من الجهاز ومن السحابة؟ لا يمكن التراجع عن هذه العملية بعد تنفيذها."
-        itemName="كامل بيانات السيستم الحالية"
-        itemDetails={
-          <div className="grid grid-cols-2 gap-2 mt-1 text-xs tabular-nums">
-            <div>الأصناف: {inventory.length}</div>
-            <div>العملاء: {customers.length}</div>
-            <div>الموردون: {suppliers.length}</div>
-            <div>الفواتير والعروض: {invoices.length}</div>
-            <div>المشتريات: {purchases.length}</div>
-            <div>الفئات: {resetCategoriesOpt ? `${categories.length} (سيتم مسحها)` : 'سيتم الاحتفاظ بها'}</div>
-          </div>
-        }
-        warningNote="تنبيه مهم: يُنصح بتحميل نسخة احتياطية أولاً من القسم رقم (1) أعلاه قبل تنفيذ المسح الشامل."
-        confirmText="نعم، امسح جميع البيانات نهائياً"
-      />
     </div>
   );
 }

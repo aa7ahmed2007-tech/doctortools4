@@ -2,6 +2,7 @@ import React, { createContext, useContext, useState, ReactNode, useMemo, useEffe
 import { db, auth } from '../lib/firebase';
 import { collection, doc, onSnapshot, setDoc, deleteDoc, writeBatch, getDocs, getDoc, query, where, type WriteBatch } from 'firebase/firestore';
 import { buildFullSystemBackup, isValidFirestoreId, type FullSystemBackup, type BackupSummary } from '../utils/backup';
+import { getRecordTimestamp, parseFlexibleDate } from '../utils/dateTime';
 import { useAuth, SHARED_STORE_ID, DEFAULT_STORE_ACCESS_CODE } from './AuthContext';
 
 enum OperationType {
@@ -164,6 +165,7 @@ const sanitizeInventoryPayload = (uid: string, item: Partial<InventoryItem>, cre
   quantity: safeNum(item.quantity, 0),
   purchasePrice: safeNum(item.purchasePrice, 0),
   sellPrice: safeNum(item.sellPrice, 0),
+  ...(typeof item.date === 'string' && item.date.trim().length > 0 ? { date: clampString(item.date.trim(), 50, '') } : {}),
   createdAt: safeTimestamp(createdAt, Date.now()),
   updatedAt: safeTimestamp(updatedAt, Date.now()),
 });
@@ -174,6 +176,7 @@ const sanitizeCustomerPayload = (uid: string, customer: Partial<Customer>, seria
   name: clampNonEmptyString(customer.name, 100, 'عميل'),
   phone: clampString(customer.phone, 50, ''),
   balance: safeNum(customer.balance, 0),
+  ...(typeof customer.date === 'string' && customer.date.trim().length > 0 ? { date: clampString(customer.date.trim(), 50, '') } : {}),
   createdAt: safeTimestamp(createdAt, Date.now()),
   updatedAt: safeTimestamp(updatedAt, Date.now()),
 });
@@ -183,6 +186,7 @@ const sanitizeSupplierPayload = (uid: string, supplier: Partial<Supplier>, creat
   name: clampNonEmptyString(supplier.name, 100, 'مورد'),
   phone: clampString(supplier.phone, 50, ''),
   balance: safeNum(supplier.balance, 0),
+  ...(typeof supplier.date === 'string' && supplier.date.trim().length > 0 ? { date: clampString(supplier.date.trim(), 50, '') } : {}),
   createdAt: safeTimestamp(createdAt, Date.now()),
   updatedAt: safeTimestamp(updatedAt, Date.now()),
 });
@@ -268,6 +272,7 @@ export type InventoryItem = {
   quantity: number;
   purchasePrice: number;
   sellPrice: number;
+  date?: string;
   createdAt?: number;
   updatedAt?: number;
 };
@@ -278,6 +283,7 @@ export type Customer = {
   name: string;
   phone: string;
   balance: number;
+  date?: string;
   createdAt?: number;
   updatedAt?: number;
 };
@@ -287,6 +293,7 @@ export type Supplier = {
   name: string;
   phone: string;
   balance: number;
+  date?: string;
   createdAt?: number;
   updatedAt?: number;
 };
@@ -417,8 +424,8 @@ type AppDataContextType = {
   deleteInvoice: (id: string) => Promise<void>;
   
   createPurchase: (purchase: Omit<PurchaseOrder, 'id'>) => Promise<void>;
-  recordCustomerPayment: (customerId: string, amount: number) => Promise<void>;
-  recordSupplierPayment: (supplierId: string, amount: number) => Promise<void>;
+  recordCustomerPayment: (customerId: string, amount: number, customDate?: string) => Promise<void>;
+  recordSupplierPayment: (supplierId: string, amount: number, customDate?: string) => Promise<void>;
   
   markAllNotificationsRead: () => Promise<void>;
   updateBusinessProfile: (profile: BusinessProfile) => Promise<void>;
@@ -938,7 +945,7 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
           remoteInvMap.set(item.id, { ...item, createdAt: payload.createdAt, updatedAt: payload.updatedAt });
         }
       }
-      const mergedInv = Array.from(remoteInvMap.values()).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+      const mergedInv = Array.from(remoteInvMap.values()).sort((a, b) => getRecordTimestamp(b) - getRecordTimestamp(a));
 
       // 4. Customers reconciliation
       const remoteCustMap = new Map<string, Customer>();
@@ -964,7 +971,7 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
           remoteCustMap.set(c.id, { ...c, createdAt: payload.createdAt, updatedAt: payload.updatedAt });
         }
       }
-      const mergedCust = Array.from(remoteCustMap.values()).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+      const mergedCust = Array.from(remoteCustMap.values()).sort((a, b) => getRecordTimestamp(b) - getRecordTimestamp(a));
 
       // 5. Suppliers reconciliation
       const remoteSupMap = new Map<string, Supplier>();
@@ -990,7 +997,7 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
           remoteSupMap.set(s.id, { ...s, createdAt: payload.createdAt, updatedAt: payload.updatedAt });
         }
       }
-      const mergedSup = Array.from(remoteSupMap.values()).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+      const mergedSup = Array.from(remoteSupMap.values()).sort((a, b) => getRecordTimestamp(b) - getRecordTimestamp(a));
 
       // 6. Invoices reconciliation
       const remoteInvsMap = new Map<string, Invoice>();
@@ -1369,18 +1376,22 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     ) as Omit<InventoryItem, 'id'>;
     
     const now = Date.now();
+    const parsedDate = parseFlexibleDate(cleanedItem.date);
+    const effectiveDate = (parsedDate ?? new Date(now)).toISOString();
+    const effectiveCreatedAt = parsedDate && parsedDate.getTime() > 0 ? parsedDate.getTime() : now;
     const newRef = canUseCloud && uid ? doc(collection(db, 'users', uid, 'inventory')) : null;
     const newId = newRef ? newRef.id : makeLocalDocId('inv');
 
     const newItem: InventoryItem = {
       ...cleanedItem,
+      date: effectiveDate,
       id: newId,
-      createdAt: now,
+      createdAt: effectiveCreatedAt,
       updatedAt: now
     } as InventoryItem;
 
     setInventory(prev => {
-      const updated = [newItem, ...prev.filter(i => i.id !== newId)].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+      const updated = [newItem, ...prev.filter(i => i.id !== newId)].sort((a, b) => getRecordTimestamp(b) - getRecordTimestamp(a));
       try {
         localStorage.setItem('doctor_tools_inventory', JSON.stringify(updated));
       } catch {}
@@ -1389,7 +1400,7 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
 
     if (canUseCloud && uid && newRef) {
       safeFirestoreOperation(async () => {
-        await setDoc(newRef, sanitizeInventoryPayload(uid, cleanedItem, now, now));
+        await setDoc(newRef, sanitizeInventoryPayload(uid, { ...cleanedItem, date: effectiveDate }, effectiveCreatedAt, now));
       }, `users/${uid}/inventory/${newId}`, OperationType.CREATE);
     }
 
@@ -1404,8 +1415,14 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     const now = Date.now();
     const existingItem = inventory.find(inv => inv.id === id);
     const createdAt = existingItem?.createdAt || now;
+    const parsedDate = parseFlexibleDate(cleanedItem.date);
+    const effectiveDate = parsedDate ? parsedDate.toISOString() : (existingItem?.date || new Date(createdAt).toISOString());
+    const finalPayload = { ...cleanedItem, date: effectiveDate };
+
     setInventory(prev => {
-      const updated = prev.map(inv => inv.id === id ? { ...inv, ...cleanedItem, updatedAt: now } : inv);
+      const updated = prev
+        .map(inv => inv.id === id ? { ...inv, ...finalPayload, updatedAt: now } : inv)
+        .sort((a, b) => getRecordTimestamp(b) - getRecordTimestamp(a));
       try {
         localStorage.setItem('doctor_tools_inventory', JSON.stringify(updated));
       } catch {}
@@ -1414,7 +1431,7 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
 
     if (canUseCloud && uid && isValidFirestoreId(id)) {
       safeFirestoreOperation(async () => {
-        await setDoc(doc(db, 'users', uid, 'inventory', id), sanitizeInventoryPayload(uid, cleanedItem, createdAt, now), { merge: true });
+        await setDoc(doc(db, 'users', uid, 'inventory', id), sanitizeInventoryPayload(uid, finalPayload, createdAt, now), { merge: true });
       }, `users/${uid}/inventory/${id}`, OperationType.UPDATE);
     }
   }, [canUseCloud, inventory, uid]);
@@ -1484,26 +1501,30 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
   const addCustomer = useCallback(async (customer: Omit<Customer, 'id' | 'serialNumber'>): Promise<string> => {
     const serialNumber = `CUST-${1000 + customers.length + 1}`;
     const now = Date.now();
+    const parsedDate = parseFlexibleDate(customer.date);
+    const effectiveDate = (parsedDate ?? new Date(now)).toISOString();
+    const effectiveCreatedAt = parsedDate && parsedDate.getTime() > 0 ? parsedDate.getTime() : now;
     const newRef = canUseCloud && uid ? doc(collection(db, 'users', uid, 'customers')) : null;
     const newId = newRef ? newRef.id : makeLocalDocId('cust');
 
     const newCust: Customer = {
       ...customer,
+      date: effectiveDate,
       id: newId,
       serialNumber,
-      createdAt: now,
+      createdAt: effectiveCreatedAt,
       updatedAt: now
     };
 
     setCustomers(prev => {
-      const updated = [newCust, ...prev.filter(c => c.id !== newId)].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+      const updated = [newCust, ...prev.filter(c => c.id !== newId)].sort((a, b) => getRecordTimestamp(b) - getRecordTimestamp(a));
       try { localStorage.setItem('doctor_tools_customers', JSON.stringify(updated)); } catch {}
       return updated;
     });
 
     if (canUseCloud && uid && newRef) {
       safeFirestoreOperation(async () => {
-        await setDoc(newRef, sanitizeCustomerPayload(uid, customer, serialNumber, now, now));
+        await setDoc(newRef, sanitizeCustomerPayload(uid, { ...customer, date: effectiveDate }, serialNumber, effectiveCreatedAt, now));
       }, `users/${uid}/customers/${newId}`, OperationType.CREATE);
     }
 
@@ -1515,15 +1536,21 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     const existingCust = customers.find(c => c.id === id);
     const createdAt = existingCust?.createdAt || now;
     const serialNumber = existingCust?.serialNumber || 'CUST-1000';
+    const parsedDate = parseFlexibleDate(customer.date);
+    const effectiveDate = parsedDate ? parsedDate.toISOString() : (existingCust?.date || new Date(createdAt).toISOString());
+    const finalPayload = { ...customer, date: effectiveDate };
+
     setCustomers(prev => {
-      const updated = prev.map(c => c.id === id ? { ...c, ...customer, updatedAt: now } : c);
+      const updated = prev
+        .map(c => c.id === id ? { ...c, ...finalPayload, updatedAt: now } : c)
+        .sort((a, b) => getRecordTimestamp(b) - getRecordTimestamp(a));
       try { localStorage.setItem('doctor_tools_customers', JSON.stringify(updated)); } catch {}
       return updated;
     });
 
     if (canUseCloud && uid && isValidFirestoreId(id)) {
       safeFirestoreOperation(async () => {
-        await setDoc(doc(db, 'users', uid, 'customers', id), sanitizeCustomerPayload(uid, customer, serialNumber, createdAt, now), { merge: true });
+        await setDoc(doc(db, 'users', uid, 'customers', id), sanitizeCustomerPayload(uid, finalPayload, serialNumber, createdAt, now), { merge: true });
       }, `users/${uid}/customers/${id}`, OperationType.UPDATE);
     }
   }, [canUseCloud, customers, uid]);
@@ -1544,25 +1571,29 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
 
   const addSupplier = useCallback(async (supplier: Omit<Supplier, 'id'>) => {
     const now = Date.now();
+    const parsedDate = parseFlexibleDate(supplier.date);
+    const effectiveDate = (parsedDate ?? new Date(now)).toISOString();
+    const effectiveCreatedAt = parsedDate && parsedDate.getTime() > 0 ? parsedDate.getTime() : now;
     const newRef = canUseCloud && uid ? doc(collection(db, 'users', uid, 'suppliers')) : null;
     const newId = newRef ? newRef.id : makeLocalDocId('sup');
 
     const newSup: Supplier = {
       ...supplier,
+      date: effectiveDate,
       id: newId,
-      createdAt: now,
+      createdAt: effectiveCreatedAt,
       updatedAt: now
     };
 
     setSuppliers(prev => {
-      const updated = [newSup, ...prev.filter(s => s.id !== newId)].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+      const updated = [newSup, ...prev.filter(s => s.id !== newId)].sort((a, b) => getRecordTimestamp(b) - getRecordTimestamp(a));
       try { localStorage.setItem('doctor_tools_suppliers', JSON.stringify(updated)); } catch {}
       return updated;
     });
 
     if (canUseCloud && uid && newRef) {
       safeFirestoreOperation(async () => {
-        await setDoc(newRef, sanitizeSupplierPayload(uid, supplier, now, now));
+        await setDoc(newRef, sanitizeSupplierPayload(uid, { ...supplier, date: effectiveDate }, effectiveCreatedAt, now));
       }, `users/${uid}/suppliers/${newId}`, OperationType.CREATE);
     }
   }, [canUseCloud, uid]);
@@ -1571,15 +1602,21 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     const now = Date.now();
     const existingSup = suppliers.find(s => s.id === id);
     const createdAt = existingSup?.createdAt || now;
+    const parsedDate = parseFlexibleDate(supplier.date);
+    const effectiveDate = parsedDate ? parsedDate.toISOString() : (existingSup?.date || new Date(createdAt).toISOString());
+    const finalPayload = { ...supplier, date: effectiveDate };
+
     setSuppliers(prev => {
-      const updated = prev.map(s => s.id === id ? { ...s, ...supplier, updatedAt: now } : s);
+      const updated = prev
+        .map(s => s.id === id ? { ...s, ...finalPayload, updatedAt: now } : s)
+        .sort((a, b) => getRecordTimestamp(b) - getRecordTimestamp(a));
       try { localStorage.setItem('doctor_tools_suppliers', JSON.stringify(updated)); } catch {}
       return updated;
     });
 
     if (canUseCloud && uid && isValidFirestoreId(id)) {
       safeFirestoreOperation(async () => {
-        await setDoc(doc(db, 'users', uid, 'suppliers', id), sanitizeSupplierPayload(uid, supplier, createdAt, now), { merge: true });
+        await setDoc(doc(db, 'users', uid, 'suppliers', id), sanitizeSupplierPayload(uid, finalPayload, createdAt, now), { merge: true });
       }, `users/${uid}/suppliers/${id}`, OperationType.UPDATE);
     }
   }, [canUseCloud, suppliers, uid]);
@@ -1617,7 +1654,7 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     };
 
     setInvoices(prev => {
-      const updated = [newInv, ...prev];
+      const updated = [newInv, ...prev].sort((a, b) => new Date(b.date || 0).getTime() - new Date(a.date || 0).getTime());
       try { localStorage.setItem('doctor_tools_invoices', JSON.stringify(updated)); } catch {}
       return updated;
     });
@@ -1685,7 +1722,9 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
 
     const now = Date.now();
     setInvoices(prev => {
-      const updated = prev.map(inv => inv.id === id ? { ...inv, ...invoice, updatedAt: now } : inv);
+      const updated = prev
+        .map(inv => inv.id === id ? { ...inv, ...invoice, updatedAt: now } : inv)
+        .sort((a, b) => new Date(b.date || 0).getTime() - new Date(a.date || 0).getTime());
       try { localStorage.setItem('doctor_tools_invoices', JSON.stringify(updated)); } catch {}
       return updated;
     });
@@ -1868,7 +1907,7 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     };
 
     setPurchases(prev => {
-      const updated = [newPur, ...prev];
+      const updated = [newPur, ...prev].sort((a, b) => new Date(b.date || 0).getTime() - new Date(a.date || 0).getTime());
       try { localStorage.setItem('doctor_tools_purchases', JSON.stringify(updated)); } catch {}
       return updated;
     });
@@ -1924,9 +1963,11 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     }
   }, [canUseCloud, inventory, suppliers, uid]);
 
-  const recordCustomerPayment = useCallback(async (customerId: string, amount: number) => {
+  const recordCustomerPayment = useCallback(async (customerId: string, amount: number, customDate?: string) => {
     if (amount <= 0) return;
     const now = Date.now();
+    const parsedDate = parseFlexibleDate(customDate);
+    const effectiveDate = (parsedDate ?? new Date(now)).toISOString();
     const invoiceNumber = `PAY-${1000 + invoices.length + 1}`;
     const newRef = canUseCloud && uid ? doc(collection(db, 'users', uid, 'invoices')) : null;
     const newId = newRef ? newRef.id : makeLocalDocId('pay');
@@ -1934,7 +1975,7 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     const newPayInv: Invoice = {
       id: newId,
       invoiceNumber,
-      date: new Date().toISOString(),
+      date: effectiveDate,
       customerId,
       items: [],
       total: 0,
@@ -1944,7 +1985,7 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     };
 
     setInvoices(prev => {
-      const updated = [newPayInv, ...prev];
+      const updated = [newPayInv, ...prev].sort((a, b) => new Date(b.date || 0).getTime() - new Date(a.date || 0).getTime());
       try { localStorage.setItem('doctor_tools_invoices', JSON.stringify(updated)); } catch {}
       return updated;
     });
@@ -1969,15 +2010,17 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     }
   }, [canUseCloud, customers, invoices.length, uid]);
 
-  const recordSupplierPayment = useCallback(async (supplierId: string, amount: number) => {
+  const recordSupplierPayment = useCallback(async (supplierId: string, amount: number, customDate?: string) => {
     if (amount <= 0) return;
     const now = Date.now();
+    const parsedDate = parseFlexibleDate(customDate);
+    const effectiveDate = (parsedDate ?? new Date(now)).toISOString();
     const newRef = canUseCloud && uid ? doc(collection(db, 'users', uid, 'purchases')) : null;
     const newId = newRef ? newRef.id : makeLocalDocId('spay');
 
     const newPayPur: PurchaseOrder = {
       id: newId,
-      date: new Date().toISOString(),
+      date: effectiveDate,
       supplierId,
       items: [],
       total: 0,
@@ -1987,7 +2030,7 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     };
 
     setPurchases(prev => {
-      const updated = [newPayPur, ...prev];
+      const updated = [newPayPur, ...prev].sort((a, b) => new Date(b.date || 0).getTime() - new Date(a.date || 0).getTime());
       try { localStorage.setItem('doctor_tools_purchases', JSON.stringify(updated)); } catch {}
       return updated;
     });

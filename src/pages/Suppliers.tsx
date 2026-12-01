@@ -4,6 +4,8 @@ import { useAppData, Supplier } from '@/src/context/AppDataContext';
 import ProductSearchSelect from '../components/ProductSearchSelect';
 import { captureElementToCanvas } from '../utils/canvasCapture';
 import ConfirmDeleteModal from '../components/ConfirmDeleteModal';
+import DateTimeField from '../components/DateTimeField';
+import { toDateTimeLocalValue, fromDateTimeLocalValue, formatArabicDateTime, getRecordTimestamp } from '../utils/dateTime';
 
 export default function Suppliers() {
   const { suppliers, purchases, inventory, addSupplier, updateSupplier, deleteSupplier, createPurchase, recordSupplierPayment, businessProfile, addInventoryItem } = useAppData();
@@ -15,8 +17,10 @@ export default function Suppliers() {
   
   const [paymentSupplier, setPaymentSupplier] = useState<Supplier | null>(null);
   const [paymentAmount, setPaymentAmount] = useState<number | ''>('');
+  const [paymentDate, setPaymentDate] = useState<string>(() => toDateTimeLocalValue());
 
   const [selectedSupplierId, setSelectedSupplierId] = useState<string>('');
+  const [purchaseDate, setPurchaseDate] = useState<string>(() => toDateTimeLocalValue());
   const [purchaseItems, setPurchaseItems] = useState<{inventoryId: string; isNew: boolean; newName: string; newSellPrice: number; qty: number; cost: number;}[]>([{ inventoryId: '', isNew: false, newName: '', newSellPrice: 0, qty: 1, cost: 0 }]);
   const [paidAmount, setPaidAmount] = useState(0);
 
@@ -28,8 +32,9 @@ export default function Suppliers() {
     name: string;
     phone: string;
     balance: number | string;
+    date: string;
   }>({
-    name: '', phone: '', balance: ''
+    name: '', phone: '', balance: '', date: toDateTimeLocalValue()
   });
 
   const getSupplierPurchases = (supplierId: string) => {
@@ -68,7 +73,7 @@ export default function Suppliers() {
     if (initialBalance !== 0 || transactions.length === 0) {
       entries.push({
         id: 'initial',
-        date: selectedSupplierHistory.createdAt ? getFormattedDate(selectedSupplierHistory.createdAt) : '-',
+        date: formatArabicDateTime(selectedSupplierHistory.date || selectedSupplierHistory.createdAt),
         description: 'رصيد مرحل (افتتاحي)',
         debit: initialBalance < 0 ? Math.abs(initialBalance) : 0, 
         credit: initialBalance > 0 ? initialBalance : 0,
@@ -98,7 +103,7 @@ export default function Suppliers() {
 
       entries.push({
         id: inv.id,
-        date: new Date(inv.date).toLocaleDateString('ar-EG'),
+        date: formatArabicDateTime(inv.date),
         description: isPayment ? `سند صرف للمورد` : `توريد ونزول بضاعة${purchaseDetails}`,
         debit: debit,
         credit: credit,
@@ -231,7 +236,7 @@ export default function Suppliers() {
 
   const filteredSuppliers = useMemo(() => {
     const term = searchTerm.trim().toLowerCase();
-    const baseList = [...suppliers].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+    const baseList = [...suppliers].sort((a, b) => getRecordTimestamp(b) - getRecordTimestamp(a));
     if (!term) return baseList;
     return baseList.filter(s => 
       (s.name && s.name.toLowerCase().includes(term)) || 
@@ -245,6 +250,7 @@ export default function Suppliers() {
       name: newSupplier.name,
       phone: newSupplier.phone,
       balance: Number(newSupplier.balance) || 0,
+      date: fromDateTimeLocalValue(newSupplier.date),
     };
     if (editingSupplier) {
       updateSupplier(editingSupplier.id, payload);
@@ -257,7 +263,7 @@ export default function Suppliers() {
   const closeSupplierModal = () => {
     setIsAddSupplierModalOpen(false);
     setEditingSupplier(null);
-    setNewSupplier({ name: '', phone: '', balance: '' });
+    setNewSupplier({ name: '', phone: '', balance: '', date: toDateTimeLocalValue() });
   };
 
   const openEditSupplierModal = (supplier: Supplier) => {
@@ -265,7 +271,8 @@ export default function Suppliers() {
     setNewSupplier({
       name: supplier.name,
       phone: supplier.phone,
-      balance: supplier.balance === 0 ? '' : supplier.balance
+      balance: supplier.balance === 0 ? '' : supplier.balance,
+      date: toDateTimeLocalValue(supplier.date || supplier.createdAt)
     });
     setIsAddSupplierModalOpen(true);
   };
@@ -294,9 +301,10 @@ export default function Suppliers() {
   const handlePaymentSupplier = (e: React.FormEvent) => {
     e.preventDefault();
     if (paymentSupplier && paymentAmount) {
-      recordSupplierPayment(paymentSupplier.id, Number(paymentAmount));
+      recordSupplierPayment(paymentSupplier.id, Number(paymentAmount), fromDateTimeLocalValue(paymentDate));
       setPaymentSupplier(null);
       setPaymentAmount('');
+      setPaymentDate(toDateTimeLocalValue());
     }
   };
 
@@ -452,6 +460,7 @@ export default function Suppliers() {
 
     let total = 0;
     const finalItems = [];
+    const chosenIsoDate = fromDateTimeLocalValue(purchaseDate);
 
     for (const item of validItems) {
       const lineCost = item.qty * item.cost;
@@ -468,7 +477,8 @@ export default function Suppliers() {
           storageLocation: '',
           quantity: 0,
           purchasePrice: item.cost,
-          sellPrice: item.newSellPrice
+          sellPrice: item.newSellPrice,
+          date: chosenIsoDate
         });
       }
       
@@ -476,7 +486,7 @@ export default function Suppliers() {
     }
 
     await createPurchase({
-      date: new Date().toISOString(),
+      date: chosenIsoDate,
       supplierId: selectedSupplierId,
       items: finalItems,
       total,
@@ -486,6 +496,7 @@ export default function Suppliers() {
     setIsPurchaseModalOpen(false);
     setPurchaseItems([{ inventoryId: '', isNew: false, newName: '', newSellPrice: 0, qty: 1, cost: 0 }]);
     setSelectedSupplierId('');
+    setPurchaseDate(toDateTimeLocalValue());
     setPaidAmount(0);
   };
 
@@ -499,7 +510,10 @@ export default function Suppliers() {
         </div>
         <div className="flex gap-3 flex-wrap">
           <button 
-            onClick={() => setIsPurchaseModalOpen(true)}
+            onClick={() => {
+              setPurchaseDate(toDateTimeLocalValue());
+              setIsPurchaseModalOpen(true);
+            }}
             className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#0A041A] dark:bg-[#FAB55A] px-4 py-2.5 text-sm font-bold text-white dark:text-[#0A041A] transition-colors hover:bg-[#1C1730] dark:hover:bg-[#F2A541] cursor-pointer shadow-sm border border-[#25203B] dark:border-transparent"
           >
             <ShoppingCart className="h-4 w-4 text-[#FAB55A] dark:text-[#0A041A]" />
@@ -508,7 +522,7 @@ export default function Suppliers() {
           <button 
             onClick={() => {
               setEditingSupplier(null);
-              setNewSupplier({ name: '', phone: '', balance: 0 });
+              setNewSupplier({ name: '', phone: '', balance: '', date: toDateTimeLocalValue() });
               setIsAddSupplierModalOpen(true);
             }}
             className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#5496FA] px-5 py-2.5 text-sm font-bold text-white transition-colors hover:bg-[#3B82F6] cursor-pointer shadow-sm shadow-[#5496FA]/25 border-none"
@@ -611,6 +625,7 @@ export default function Suppliers() {
                         onClick={() => {
                           setPaymentSupplier(supplier);
                           setPaymentAmount(supplier.balance);
+                          setPaymentDate(toDateTimeLocalValue());
                         }}
                         className="px-2.5 py-1.5 bg-[#FAB55A]/20 text-[#0A041A] dark:text-[#FAB55A] border border-[#FAB55A]/40 rounded-lg font-bold text-xs hover:bg-[#FAB55A]/30 transition-colors flex items-center gap-1 cursor-pointer"
                       >
@@ -710,6 +725,7 @@ export default function Suppliers() {
                               e.stopPropagation();
                               setPaymentSupplier(supplier);
                               setPaymentAmount(supplier.balance);
+                              setPaymentDate(toDateTimeLocalValue());
                             }}
                             className="inline-flex items-center justify-center gap-2 px-3 py-2 bg-[#EEF4FE] dark:bg-[#181429] text-[#2E74E8] dark:text-[#5496FA] border border-[#D4E1F5] dark:border-[#2E284A] rounded-lg font-bold text-xs hover:bg-[#5496FA] hover:text-white transition-colors cursor-pointer"
                           >
@@ -924,6 +940,11 @@ export default function Suppliers() {
                 />
                 <p className="text-[10px] text-[#78839E] dark:text-[#A1ABCA]">الموجب يعني أن للمورد مستحقات لديك سابقة.</p>
               </div>
+              <DateTimeField
+                label="تاريخ ووقت التسجيل"
+                value={newSupplier.date}
+                onChange={(val) => setNewSupplier({ ...newSupplier, date: val })}
+              />
               <div className="pt-4 flex justify-end gap-3 border-t border-[#E1EAF8] dark:border-[#25203B] mt-6">
                 <button type="button" onClick={closeSupplierModal} className="px-4 py-2 text-sm font-bold text-[#47516B] dark:text-[#A1ABCA] bg-[#F5F8FF] dark:bg-[#181429] border border-[#E1EAF8] dark:border-[#2E284A] rounded-xl hover:bg-[#EEF4FE] dark:hover:bg-[#201B36] cursor-pointer">إلغاء</button>
                 <button type="submit" className="px-5 py-2 text-sm font-bold text-white bg-[#5496FA] rounded-xl hover:bg-[#3B82F6] cursor-pointer shadow-sm shadow-[#5496FA]/25">{editingSupplier ? 'تحديث البيانات' : 'حفظ المورد'}</button>
@@ -947,12 +968,20 @@ export default function Suppliers() {
             
             <form onSubmit={handleCreatePurchase} className="p-6 overflow-y-auto space-y-6">
               
-              <div className="space-y-1.5">
-                <label className="text-xs font-bold text-[#47516B] dark:text-[#A1ABCA]">المورد</label>
-                <select required value={selectedSupplierId} onChange={e => setSelectedSupplierId(e.target.value)} className="w-full border border-[#D4E1F5] dark:border-[#2E284A] bg-white dark:bg-[#181429] text-[#0A041A] dark:text-[#F4F7FF] rounded-xl px-3.5 py-2.5 text-sm focus:ring-2 focus:ring-[#5496FA]/25 focus:border-[#5496FA] focus:outline-none">
-                  <option value="">-- اختر المورد --</option>
-                  {suppliers.map(s => <option key={s.id} value={s.id}>{s.name} ({s.phone})</option>)}
-                </select>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-end">
+                <div className="space-y-1.5">
+                  <label className="text-xs sm:text-sm font-bold text-[#47516B] dark:text-[#A1ABCA]">المورد</label>
+                  <select required value={selectedSupplierId} onChange={e => setSelectedSupplierId(e.target.value)} className="w-full border border-[#D4E1F5] dark:border-[#2E284A] bg-white dark:bg-[#181429] text-[#0A041A] dark:text-[#F4F7FF] rounded-xl px-3.5 py-2.5 text-sm focus:ring-2 focus:ring-[#5496FA]/25 focus:border-[#5496FA] focus:outline-none">
+                    <option value="">-- اختر المورد --</option>
+                    {suppliers.map(s => <option key={s.id} value={s.id}>{s.name} ({s.phone})</option>)}
+                  </select>
+                </div>
+                <DateTimeField
+                  label="تاريخ ووقت التوريد"
+                  value={purchaseDate}
+                  onChange={setPurchaseDate}
+                  required
+                />
               </div>
 
               <div>
@@ -1124,6 +1153,13 @@ export default function Suppliers() {
                 </div>
               </div>
 
+              <DateTimeField
+                label="تاريخ ووقت السداد"
+                value={paymentDate}
+                onChange={setPaymentDate}
+                required
+              />
+
               <div className="pt-4 flex justify-end gap-3 mt-2">
                 <button type="button" onClick={() => setPaymentSupplier(null)} className="px-4 py-2.5 text-sm font-bold text-[#47516B] dark:text-[#A1ABCA] bg-[#F5F8FF] dark:bg-[#181429] border border-[#E1EAF8] dark:border-[#2E284A] rounded-xl hover:bg-[#EEF4FE] dark:hover:bg-[#201B36] cursor-pointer">
                   إلغاء
@@ -1184,7 +1220,7 @@ export default function Suppliers() {
                       رقم الفاتورة: <span className="text-[#0A041A] font-mono">#{printingPurchase.id.slice(-6).toUpperCase()}</span>
                     </p>
                     <p className="text-sm font-bold text-[#47516B] mt-1 tabular-nums">
-                      التاريخ: <span className="text-[#0A041A] font-mono">{new Date(printingPurchase.date).toLocaleDateString('ar-EG')}</span>
+                      التاريخ والوقت: <span className="text-[#0A041A] font-mono">{formatArabicDateTime(printingPurchase.date)}</span>
                     </p>
                   </div>
                 </div>

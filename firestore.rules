@@ -107,7 +107,7 @@ service cloud.firestore {
 
     function isValidInventoryItem(data, userId) {
       return data.keys().hasAll(['ownerId', 'code', 'name', 'category', 'quantity', 'purchasePrice', 'sellPrice', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['ownerId', 'code', 'name', 'brand', 'compatibleCars', 'category', 'storageLocation', 'quantity', 'purchasePrice', 'sellPrice', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'code', 'name', 'brand', 'compatibleCars', 'category', 'storageLocation', 'quantity', 'purchasePrice', 'sellPrice', 'date', 'createdAt', 'updatedAt'])
         && matchesOwner(data, userId)
         && data.code is string && data.code.size() > 0 && data.code.size() <= 100
         && data.name is string && data.name.size() > 0 && data.name.size() <= 200
@@ -115,6 +115,7 @@ service cloud.firestore {
         && (!('brand' in data) || data.brand == null || (data.brand is string && data.brand.size() <= 100))
         && (!('compatibleCars' in data) || data.compatibleCars == null || (data.compatibleCars is string && data.compatibleCars.size() <= 200))
         && (!('storageLocation' in data) || data.storageLocation == null || (data.storageLocation is string && data.storageLocation.size() <= 100))
+        && (!('date' in data) || data.date == null || (data.date is string && data.date.size() <= 50))
         && data.quantity is number
         && data.purchasePrice is number
         && data.sellPrice is number
@@ -124,11 +125,12 @@ service cloud.firestore {
 
     function isValidCustomer(data, userId) {
       return data.keys().hasAll(['ownerId', 'serialNumber', 'name', 'balance', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['ownerId', 'serialNumber', 'name', 'phone', 'balance', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'serialNumber', 'name', 'phone', 'balance', 'date', 'createdAt', 'updatedAt'])
         && matchesOwner(data, userId)
         && data.serialNumber is string && data.serialNumber.size() > 0 && data.serialNumber.size() <= 50
         && data.name is string && data.name.size() > 0 && data.name.size() <= 100
         && (!('phone' in data) || data.phone == null || (data.phone is string && data.phone.size() <= 50))
+        && (!('date' in data) || data.date == null || (data.date is string && data.date.size() <= 50))
         && data.balance is number
         && data.createdAt is number && data.createdAt > 0
         && data.updatedAt is number && data.updatedAt > 0;
@@ -136,10 +138,11 @@ service cloud.firestore {
 
     function isValidSupplier(data, userId) {
       return data.keys().hasAll(['ownerId', 'name', 'balance', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['ownerId', 'name', 'phone', 'balance', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'name', 'phone', 'balance', 'date', 'createdAt', 'updatedAt'])
         && matchesOwner(data, userId)
         && data.name is string && data.name.size() > 0 && data.name.size() <= 100
         && (!('phone' in data) || data.phone == null || (data.phone is string && data.phone.size() <= 50))
+        && (!('date' in data) || data.date == null || (data.date is string && data.date.size() <= 50))
         && data.balance is number
         && data.createdAt is number && data.createdAt > 0
         && data.updatedAt is number && data.updatedAt > 0;
@@ -303,7 +306,7 @@ service cloud.firestore {
             isAdmin() ||
             incoming().diff(existing()).affectedKeys().hasOnly(['quantity', 'updatedAt']) ||
             incoming().diff(existing()).affectedKeys().hasOnly(['quantity', 'purchasePrice', 'updatedAt']) ||
-            incoming().diff(existing()).affectedKeys().hasOnly(['code', 'name', 'brand', 'compatibleCars', 'category', 'storageLocation', 'quantity', 'purchasePrice', 'sellPrice', 'updatedAt'])
+            incoming().diff(existing()).affectedKeys().hasOnly(['code', 'name', 'brand', 'compatibleCars', 'category', 'storageLocation', 'quantity', 'purchasePrice', 'sellPrice', 'date', 'updatedAt'])
           );
         allow delete: if isValidId(userId) && isValidId(itemId) && isVerifiedOwnerOrAdmin(userId) && existing().get('ownerId', userId) == userId;
       }
@@ -326,7 +329,7 @@ service cloud.firestore {
           && (
             isAdmin() ||
             incoming().diff(existing()).affectedKeys().hasOnly(['balance', 'updatedAt']) ||
-            incoming().diff(existing()).affectedKeys().hasOnly(['serialNumber', 'name', 'phone', 'balance', 'updatedAt'])
+            incoming().diff(existing()).affectedKeys().hasOnly(['serialNumber', 'name', 'phone', 'balance', 'date', 'updatedAt'])
           );
         allow delete: if isValidId(userId) && isValidId(customerId) && isVerifiedOwnerOrAdmin(userId) && existing().get('ownerId', userId) == userId;
       }
@@ -349,7 +352,7 @@ service cloud.firestore {
           && (
             isAdmin() ||
             incoming().diff(existing()).affectedKeys().hasOnly(['balance', 'updatedAt']) ||
-            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'balance', 'updatedAt'])
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'balance', 'date', 'updatedAt'])
           );
         allow delete: if isValidId(userId) && isValidId(supplierId) && isVerifiedOwnerOrAdmin(userId) && existing().get('ownerId', userId) == userId;
       }
