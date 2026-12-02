@@ -1,9 +1,11 @@
-import React, { useState, useMemo } from 'react';
-import { Plus, Search, Users as UsersIcon, X, History, User, Banknote, Edit2, Trash2, Printer, MessageCircle, Share2, Loader2 } from 'lucide-react';
+import React, { useState, useMemo, useRef } from 'react';
+import { Plus, Search, Users as UsersIcon, X, History, User, Banknote, Edit2, Trash2, Printer, MessageCircle, Share2, Loader2, Download, FileText } from 'lucide-react';
+import { jsPDF } from 'jspdf';
 import { useAppData, Customer } from '@/src/context/AppDataContext';
-import { captureElementToCanvas } from '../utils/canvasCapture';
+import { captureElementToCanvas, canvasToBlobAsync } from '../utils/canvasCapture';
 import ConfirmDeleteModal from '../components/ConfirmDeleteModal';
 import DateTimeField from '../components/DateTimeField';
+import InvoicePrint from '../components/InvoicePrint';
 import { toDateTimeLocalValue, fromDateTimeLocalValue, formatArabicDateTime, getRecordTimestamp } from '../utils/dateTime';
 
 export default function Customers() {
@@ -18,6 +20,12 @@ export default function Customers() {
   const [paymentAmount, setPaymentAmount] = useState<number | ''>('');
   const [paymentDate, setPaymentDate] = useState<string>(() => toDateTimeLocalValue());
   const [isGeneratingImage, setIsGeneratingImage] = useState(false);
+  const [printingVoucherId, setPrintingVoucherId] = useState<string | null>(null);
+  const [isExportingVoucher, setIsExportingVoucher] = useState(false);
+  const voucherPrintRef = useRef<HTMLDivElement>(null);
+
+  const printingVoucher = printingVoucherId ? invoices.find(i => i.id === printingVoucherId) : null;
+  const printingVoucherCustomer = printingVoucher ? customers.find(c => c.id === printingVoucher.customerId) : undefined;
   
   const [newCustomer, setNewCustomer] = useState<{
     name: string;
@@ -98,13 +106,64 @@ export default function Customers() {
     }
   };
 
-  const handlePayment = (e: React.FormEvent) => {
+  const handlePayment = async (e: React.FormEvent) => {
     e.preventDefault();
     if (paymentCustomer && paymentAmount) {
-      recordCustomerPayment(paymentCustomer.id, Number(paymentAmount), fromDateTimeLocalValue(paymentDate));
+      const createdId = await recordCustomerPayment(paymentCustomer.id, Number(paymentAmount), fromDateTimeLocalValue(paymentDate));
       setPaymentCustomer(null);
       setPaymentAmount('');
       setPaymentDate(toDateTimeLocalValue());
+      if (createdId) {
+        setPrintingVoucherId(createdId);
+      }
+    }
+  };
+
+  const downloadVoucherAsImage = async () => {
+    if (!voucherPrintRef.current || !printingVoucher) return;
+    try {
+      setIsExportingVoucher(true);
+      const card = (voucherPrintRef.current.querySelector('#invoice-card') as HTMLElement) || (voucherPrintRef.current.firstElementChild as HTMLElement) || voucherPrintRef.current;
+      const canvas = await captureElementToCanvas(card, 850, false);
+      const blob = await canvasToBlobAsync(canvas, 'image/png');
+      const blobUrl = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = blobUrl;
+      link.download = `سند_قبض_${printingVoucher.invoiceNumber}.png`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 2000);
+    } catch (err) {
+      console.error(err);
+      alert('حدث خطأ أثناء تحميل سند القبض كصورة');
+    } finally {
+      setIsExportingVoucher(false);
+    }
+  };
+
+  const downloadVoucherAsPdf = async () => {
+    if (!voucherPrintRef.current || !printingVoucher) return;
+    try {
+      setIsExportingVoucher(true);
+      const card = (voucherPrintRef.current.querySelector('#invoice-card') as HTMLElement) || (voucherPrintRef.current.firstElementChild as HTMLElement) || voucherPrintRef.current;
+      const canvas = await captureElementToCanvas(card, 850, true);
+      const pdf = new jsPDF({
+        orientation: 'portrait',
+        unit: 'mm',
+        format: 'a4',
+        compress: true
+      });
+      const pdfWidth = pdf.internal.pageSize.getWidth();
+      const imgData = canvas.toDataURL('image/jpeg', 0.92);
+      const imgHeight = (canvas.height * pdfWidth) / canvas.width;
+      pdf.addImage(imgData, 'JPEG', 0, 0, pdfWidth, imgHeight, undefined, 'FAST');
+      pdf.save(`سند_قبض_${printingVoucher.invoiceNumber}.pdf`);
+    } catch (err) {
+      console.error(err);
+      alert('حدث خطأ أثناء تحميل سند القبض كملف PDF');
+    } finally {
+      setIsExportingVoucher(false);
     }
   };
 
@@ -172,11 +231,12 @@ export default function Customers() {
       entries.push({
         id: inv.id,
         date: formatArabicDateTime(inv.date),
-        description: isPayment ? `دفعة نقدية مسددة` : `فاتورة مبيعات SA-${inv.invoiceNumber}${invoiceDetails}`,
+        description: isPayment ? `دفعة نقدية مسددة (سند قبض #${inv.invoiceNumber})` : `فاتورة مبيعات SA-${inv.invoiceNumber}${invoiceDetails}`,
         debit: debit,
         credit: credit,
         balance: currentBalance,
-        isInitial: false
+        isInitial: false,
+        isPayment
       });
     });
 
@@ -311,6 +371,55 @@ export default function Customers() {
       setIsGeneratingImage(false);
     }
   };
+
+  if (printingVoucher) {
+    return (
+      <div className="fixed inset-0 !m-0 z-[100] w-screen h-screen overflow-y-auto print:bg-transparent print:backdrop-blur-none print:p-0 bg-[#F5F8FF] dark:bg-[#090712] print:static print:w-auto print:h-auto print:overflow-visible print:block transition-colors">
+        <div className="p-3 sm:p-4 flex flex-wrap sm:flex-nowrap gap-2 sm:gap-3 justify-center items-center border-b border-[#E1EAF8] dark:border-[#25203B] print:hidden bg-white dark:bg-[#110E1E] shadow-sm sticky top-0 z-10">
+          <button
+            onClick={() => {
+              setTimeout(() => window.print(), 100);
+            }}
+            className="px-4 sm:px-5 py-2.5 bg-[#5496FA] text-white rounded-xl text-sm font-bold hover:bg-[#3B82F6] flex items-center gap-2 cursor-pointer shadow-sm shadow-[#5496FA]/25 transition-colors whitespace-nowrap"
+          >
+            <Printer className="w-4 h-4 sm:w-5 sm:h-5" />
+            طباعة سند القبض
+          </button>
+          <button
+            onClick={downloadVoucherAsImage}
+            disabled={isExportingVoucher}
+            className="px-4 sm:px-5 py-2.5 bg-[#0F9D6E] text-white rounded-xl text-sm font-bold hover:bg-[#0D855C] flex items-center gap-2 cursor-pointer shadow-sm disabled:opacity-75 disabled:cursor-wait transition-colors whitespace-nowrap"
+          >
+            {isExportingVoucher ? <Loader2 className="w-4 h-4 sm:w-5 sm:h-5 animate-spin" /> : <Download className="w-4 h-4 sm:w-5 sm:h-5" />}
+            {isExportingVoucher ? 'جاري المعالجة...' : 'تحميل كصورة'}
+          </button>
+          <button
+            onClick={downloadVoucherAsPdf}
+            disabled={isExportingVoucher}
+            className="px-4 sm:px-5 py-2.5 bg-[#EF4444] text-white rounded-xl text-sm font-bold hover:bg-[#DC2626] flex items-center gap-2 cursor-pointer shadow-sm disabled:opacity-75 disabled:cursor-wait transition-colors whitespace-nowrap"
+          >
+            {isExportingVoucher ? <Loader2 className="w-4 h-4 sm:w-5 sm:h-5 animate-spin" /> : <FileText className="w-4 h-4 sm:w-5 sm:h-5" />}
+            {isExportingVoucher ? 'جاري المعالجة...' : 'تحميل PDF'}
+          </button>
+          <button
+            onClick={() => setPrintingVoucherId(null)}
+            className="px-4 sm:px-5 py-2.5 bg-[#F5F8FF] dark:bg-[#181429] text-[#0A041A] dark:text-[#F4F7FF] border border-[#E1EAF8] dark:border-[#2E284A] rounded-xl text-sm font-bold hover:bg-[#EEF4FE] dark:hover:bg-[#25203B] cursor-pointer transition-colors whitespace-nowrap"
+          >
+            عودة
+          </button>
+        </div>
+        <div className="p-2 sm:p-8 flex justify-start sm:justify-center overflow-x-auto print:p-0 print:overflow-visible" ref={voucherPrintRef}>
+          <InvoicePrint
+            invoice={printingVoucher}
+            customer={printingVoucherCustomer}
+            inventory={inventory}
+            profile={businessProfile}
+            allInvoices={invoices}
+          />
+        </div>
+      </div>
+    );
+  }
 
   return (
     <>
@@ -600,9 +709,19 @@ export default function Customers() {
             <div id="statement-printable-area" className="p-4 sm:p-6 overflow-y-auto space-y-6 print:overflow-visible print:p-2 bg-white text-[#0A041A]">
               <div className="mb-4 pt-2 border-b-2 border-[#E1EAF8] pb-4">
                 <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-4">
-                    <div className="w-14 h-14 bg-white rounded-xl overflow-hidden flex items-center justify-center flex-shrink-0 shadow-sm border border-[#E1EAF8]">
-                      <img src={businessProfile?.logo || '/logo.png'} alt="Logo" className="w-full h-full object-contain" />
+                  <div className="flex items-center gap-3.5">
+                    <div
+                      className="w-12 h-12 p-1 bg-white rounded-xl overflow-hidden flex items-center justify-center flex-shrink-0 shadow-sm border border-[#E1EAF8]"
+                      style={{ width: '48px', height: '48px', minWidth: '48px', minHeight: '48px', padding: '4px', boxSizing: 'border-box' }}
+                    >
+                      <img
+                        src={businessProfile?.logo || '/logo.png'}
+                        alt="Logo"
+                        width="40"
+                        height="40"
+                        style={{ width: '40px', height: '40px', maxWidth: '40px', maxHeight: '40px', objectFit: 'contain', display: 'block' }}
+                        className="w-[40px] h-[40px] object-contain"
+                      />
                     </div>
                     <div>
                       <h1 className="text-xl sm:text-2xl font-bold text-[#0A041A]">{businessProfile?.name || 'اسم الشركة'}</h1>
@@ -654,10 +773,25 @@ export default function Customers() {
                   </thead>
                   <tbody className="divide-y divide-[#E1EAF8]">
                     {ledgerEntries.length > 0 ? (
-                      ledgerEntries.map((row, idx) => (
+                      ledgerEntries.map((row: any, idx) => (
                         <tr key={`${row.id}-${idx}`} className={row.isInitial ? 'bg-[#F5F8FF] print:bg-gray-100' : 'hover:bg-[#F5F8FF]/60 transition-colors'}>
                           <td className="px-3.5 py-3 text-xs sm:text-sm text-[#47516B] font-mono whitespace-nowrap print:text-black tabular-nums">{row.date}</td>
-                          <td className="px-3.5 py-3 text-xs sm:text-sm text-[#0A041A] font-bold print:text-black">{row.description}</td>
+                          <td className="px-3.5 py-3 text-xs sm:text-sm text-[#0A041A] font-bold print:text-black">
+                            <div className="flex items-center justify-between gap-2">
+                              <span>{row.description}</span>
+                              {row.isPayment && (
+                                <button
+                                  type="button"
+                                  onClick={() => setPrintingVoucherId(row.id)}
+                                  className="print:hidden inline-flex items-center gap-1 px-2.5 py-1 bg-[#EEF4FE] hover:bg-[#5496FA] text-[#2E74E8] hover:text-white border border-[#D4E1F5] rounded-lg text-[11px] font-bold transition-colors cursor-pointer shrink-0"
+                                  title="معاينة وطباعة سند القبض"
+                                >
+                                  <Printer className="w-3 h-3" />
+                                  <span>عرض السند</span>
+                                </button>
+                              )}
+                            </div>
+                          </td>
                           <td className="px-3.5 py-3 text-xs sm:text-sm text-center text-[#DC2626] font-bold print:text-black font-mono tabular-nums" dir="ltr">
                             {row.debit > 0 ? row.debit.toLocaleString() : '-'}
                           </td>
@@ -799,6 +933,8 @@ export default function Customers() {
           </div>
         </div>
       )}
+
+
 
       {/* Customer Delete Confirmation Modal */}
       <ConfirmDeleteModal

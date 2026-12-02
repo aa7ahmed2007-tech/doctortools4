@@ -37,12 +37,15 @@ export default function Sidebar({ onCloseMobile }: { onCloseMobile?: () => void 
   return (
     <aside className="w-64 bg-[#0A041A] text-[#F4F7FF] flex flex-col border-l border-[#1E1A30] flex-shrink-0 h-screen print:hidden shadow-2xl md:shadow-none relative">
       <div className="p-5 sm:p-6 flex items-center justify-between gap-3 border-b border-[#1E1A30]">
-        <div className="flex items-center gap-3 overflow-hidden">
-          <div className="w-10 h-10 rounded-xl overflow-hidden flex items-center justify-center flex-shrink-0 shadow-sm border border-[#2B2544] bg-white">
+        <div className="flex items-center gap-2.5 overflow-hidden">
+          <div className="w-9 h-9 p-0.5 rounded-xl overflow-hidden flex items-center justify-center flex-shrink-0 shadow-sm border border-[#2B2544] bg-white">
             <img 
               src={businessProfile.logo || '/logo.png'} 
               alt={businessProfile.name || 'Doctor Tools'} 
-              className="w-full h-full object-contain" 
+              width="32"
+              height="32"
+              style={{ width: '32px', height: '32px', maxWidth: '32px', maxHeight: '32px', objectFit: 'contain' }}
+              className="w-8 h-8 object-contain" 
             />
           </div>
           <span className="text-lg font-extrabold tracking-tight truncate text-white">{businessProfile.name || 'Doctor Tools'}</span>

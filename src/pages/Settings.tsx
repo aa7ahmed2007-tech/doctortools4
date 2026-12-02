@@ -948,12 +948,19 @@ export default function Settings({ initialTab = 'profile' }: { initialTab?: Sett
                     <label className="text-sm font-bold text-[#47516B] dark:text-[#A1ABCA]">الشعار (اللوجو)</label>
                     <div className="mt-2 flex items-center gap-4">
                       {profile.logo ? (
-                        <div className="w-16 h-16 rounded-xl border border-[#D4E1F5] dark:border-[#2E284A] overflow-hidden flex items-center justify-center bg-white">
-                          <img src={profile.logo} alt="Logo" className="w-full h-full object-contain" />
+                        <div className="w-12 h-12 p-1 rounded-xl border border-[#D4E1F5] dark:border-[#2E284A] overflow-hidden flex items-center justify-center bg-white">
+                          <img
+                            src={profile.logo}
+                            alt="Logo"
+                            width="40"
+                            height="40"
+                            style={{ width: '40px', height: '40px', maxWidth: '40px', maxHeight: '40px', objectFit: 'contain' }}
+                            className="w-10 h-10 object-contain"
+                          />
                         </div>
                       ) : (
-                        <div className="w-16 h-16 rounded-xl border border-[#D4E1F5] dark:border-[#2E284A] bg-[#F5F8FF] dark:bg-[#181429] flex flex-col justify-center items-center text-[#78839E]">
-                           <Store className="w-6 h-6" />
+                        <div className="w-12 h-12 rounded-xl border border-[#D4E1F5] dark:border-[#2E284A] bg-[#F5F8FF] dark:bg-[#181429] flex flex-col justify-center items-center text-[#78839E]">
+                           <Store className="w-5 h-5" />
                         </div>
                       )}
                       

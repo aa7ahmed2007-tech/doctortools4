@@ -794,9 +794,19 @@ export default function Suppliers() {
             <div id="supplier-statement-printable-area" className="p-4 sm:p-6 overflow-y-auto space-y-6 print:overflow-visible print:p-2 bg-white text-[#0A041A]">
               <div className="mb-4 pt-2 border-b-2 border-[#E1EAF8] pb-4">
                 <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-4">
-                    <div className="w-14 h-14 bg-white rounded-xl overflow-hidden flex items-center justify-center flex-shrink-0 shadow-sm border border-[#E1EAF8]">
-                      <img src={businessProfile?.logo || '/logo.png'} alt="Logo" className="w-full h-full object-contain" />
+                  <div className="flex items-center gap-3.5">
+                    <div
+                      className="w-12 h-12 p-1 bg-white rounded-xl overflow-hidden flex items-center justify-center flex-shrink-0 shadow-sm border border-[#E1EAF8]"
+                      style={{ width: '48px', height: '48px', minWidth: '48px', minHeight: '48px', padding: '4px', boxSizing: 'border-box' }}
+                    >
+                      <img
+                        src={businessProfile?.logo || '/logo.png'}
+                        alt="Logo"
+                        width="40"
+                        height="40"
+                        style={{ width: '40px', height: '40px', maxWidth: '40px', maxHeight: '40px', objectFit: 'contain', display: 'block' }}
+                        className="w-[40px] h-[40px] object-contain"
+                      />
                     </div>
                     <div>
                       <h1 className="text-xl sm:text-2xl font-bold text-[#0A041A]">{businessProfile?.name || 'اسم الشركة'}</h1>
@@ -1205,9 +1215,19 @@ export default function Suppliers() {
             <div id="purchase-invoice-printable-area" className="p-8 overflow-y-auto space-y-8 print:overflow-visible print:px-4 print:py-8 bg-white text-[#0A041A] relative">
               <div className="mb-8 border-b-2 border-[#E1EAF8] pb-6">
                 <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-4">
-                    <div className="w-16 h-16 bg-white rounded-xl overflow-hidden flex items-center justify-center flex-shrink-0 shadow-sm border border-[#E1EAF8]">
-                      <img src={businessProfile?.logo || '/logo.png'} alt="Logo" className="w-full h-full object-contain" />
+                  <div className="flex items-center gap-3.5">
+                    <div
+                      className="w-12 h-12 p-1 bg-white rounded-xl overflow-hidden flex items-center justify-center flex-shrink-0 shadow-sm border border-[#E1EAF8]"
+                      style={{ width: '48px', height: '48px', minWidth: '48px', minHeight: '48px', padding: '4px', boxSizing: 'border-box' }}
+                    >
+                      <img
+                        src={businessProfile?.logo || '/logo.png'}
+                        alt="Logo"
+                        width="40"
+                        height="40"
+                        style={{ width: '40px', height: '40px', maxWidth: '40px', maxHeight: '40px', objectFit: 'contain', display: 'block' }}
+                        className="w-[40px] h-[40px] object-contain"
+                      />
                     </div>
                     <div>
                       <h1 className="text-3xl font-bold text-[#0A041A]">{businessProfile?.name || 'اسم الشركة'}</h1>

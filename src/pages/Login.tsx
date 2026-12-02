@@ -50,8 +50,15 @@ export default function Login() {
         </div>
 
         <div className="flex flex-col items-center justify-center text-center mt-2 mb-6">
-          <div className="w-18 h-18 bg-white border border-[#E1EAF8] dark:border-[#25203B] rounded-2xl flex items-center justify-center mb-3.5 shadow-md overflow-hidden">
-            <img src={businessProfile?.logo || '/logo.png'} alt="Doctor Tools" className="w-full h-full object-contain rounded-2xl" />
+          <div className="w-14 h-14 p-1 bg-white border border-[#E1EAF8] dark:border-[#25203B] rounded-2xl flex items-center justify-center mb-3 shadow-sm overflow-hidden">
+            <img
+              src={businessProfile?.logo || '/logo.png'}
+              alt="Doctor Tools"
+              width="44"
+              height="44"
+              style={{ width: '44px', height: '44px', maxWidth: '44px', maxHeight: '44px', objectFit: 'contain' }}
+              className="w-11 h-11 object-contain rounded-xl"
+            />
           </div>
           <h1 className="text-2xl sm:text-3xl font-extrabold text-[#0A041A] dark:text-[#F4F7FF] tracking-tight">{businessProfile?.name || 'Doctor Tools'}</h1>
           <p className="text-[#47516B] dark:text-[#A1ABCA] font-medium mt-1.5 text-xs sm:text-sm">{businessProfile?.description || 'نظام متكامل لإدارة قطع غيار السيارات والعدد والأدوات'}</p>

@@ -27,7 +27,7 @@ export default function Layout() {
           onMenuClick={() => setIsMobileMenuOpen(true)} 
           isMobileMenuOpen={isMobileMenuOpen}
         />
-        <main className="flex-1 p-3.5 sm:p-5 md:p-8 pb-24 md:pb-8 print:p-0 overflow-y-auto print:overflow-visible print:h-auto space-y-4 sm:space-y-6 print:space-y-0 no-scrollbar">
+        <main className="flex-1 p-3.5 sm:p-5 md:p-8 pb-24 md:pb-8 print:p-0 overflow-y-auto print:overflow-visible print:h-auto no-scrollbar">
           <Outlet />
         </main>
       </div>

@@ -1,78 +1,151 @@
 import html2canvas from 'html2canvas';
 
-export async function captureElementToCanvas(containerEl: HTMLElement, customWidth = 850, isPdf = false): Promise<HTMLCanvasElement> {
-  // Try to specifically target the invoice card
-  let element = document.getElementById('invoice-card') as HTMLElement;
-  
-  if (!element) {
-    element = (containerEl.querySelector('#invoice-card') as HTMLElement) ||
-           (containerEl.querySelector('#pdf-export-card') as HTMLElement) ||
-           (containerEl.id === 'invoice-card' ? containerEl : null) ||
-           (containerEl.firstElementChild as HTMLElement) ||
-           containerEl;
-  }
+export function canvasToBlobAsync(
+  canvas: HTMLCanvasElement,
+  type = 'image/png',
+  quality?: number
+): Promise<Blob> {
+  return new Promise((resolve, reject) => {
+    canvas.toBlob(
+      (blob) => {
+        if (blob) {
+          resolve(blob);
+        } else {
+          reject(new Error('Failed to convert canvas to Blob'));
+        }
+      },
+      type,
+      quality
+    );
+  });
+}
 
-  if (!element) {
+export async function captureElementToCanvas(
+  containerEl: HTMLElement,
+  customWidth = 850,
+  isPdf = false
+): Promise<HTMLCanvasElement> {
+  if (!containerEl) {
     throw new Error('Element to capture not found');
   }
+
+  // Safely resolve the exact card element whether containerEl is an ancestor, the card itself, or a child inside the card
+  const element: HTMLElement =
+    (containerEl.id === 'invoice-card' || containerEl.id === 'pdf-export-card'
+      ? containerEl
+      : null) ||
+    (containerEl.closest('#invoice-card') as HTMLElement) ||
+    (containerEl.closest('#pdf-export-card') as HTMLElement) ||
+    (containerEl.querySelector('#invoice-card') as HTMLElement) ||
+    (containerEl.querySelector('#pdf-export-card') as HTMLElement) ||
+    (document.getElementById('invoice-card') as HTMLElement) ||
+    containerEl;
 
   // Force wrapper to visible if using the hidden share print ref
   const parent = element.closest('#hidden-share-invoice-print') as HTMLElement;
   if (parent) {
-     parent.style.opacity = '1';
-     parent.style.zIndex = '9999';
+    parent.style.opacity = '1';
+    parent.style.zIndex = '9999';
   }
 
   const targetWidth = customWidth || 850;
-  
-  // Wait for all images within the card to fully load
-  const images = Array.from(element.querySelectorAll('img'));
-  await Promise.all(images.map((img) => {
-    if (img.complete) return Promise.resolve();
-    return new Promise((res) => { 
-      img.onload = res; 
-      img.onerror = res; 
-    });
-  }));
-  
-  // Wait for fonts to be ready
-  if (document.fonts) {
-    try { await document.fonts.ready; } catch (e) {}
-  }
-  
-  // Give React additional time to finish any pending rendering cycles
-  await new Promise(r => setTimeout(r, 800));
 
-  const targetHeight = element.scrollHeight || element.offsetHeight || 1150;
+  // Wait for any uncached images within the card to load (with a fast 1200ms timeout safeguard)
+  const images = Array.from(element.querySelectorAll('img'));
+  if (images.some((img) => !img.complete)) {
+    await Promise.race([
+      Promise.all(
+        images.map((img) => {
+          if (img.complete) return Promise.resolve();
+          return new Promise((res) => {
+            img.onload = res;
+            img.onerror = res;
+          });
+        })
+      ),
+      new Promise((r) => setTimeout(r, 1200)),
+    ]);
+  }
+
+  // Yield a single animation frame (~16ms) so layout is settled
+  await new Promise<void>((r) => requestAnimationFrame(() => r()));
 
   try {
     const canvas = await html2canvas(element, {
-      scale: 2, // High resolution output
+      scale: 1.6,
+      logging: false,
       backgroundColor: '#ffffff',
       useCORS: true,
       allowTaint: true,
       width: targetWidth,
       windowWidth: targetWidth,
-      x: 0,
-      y: 0,
       scrollX: 0,
       scrollY: 0,
-            onclone: (clonedDoc) => {
+      ignoreElements: (el) => {
+        // Keep the target element, all of its ancestors, and all of its non-hidden descendants
+        if (el === element || el.contains(element)) return false;
+        if (element.contains(el)) {
+          return el.classList?.contains('print:hidden') || false;
+        }
+        // Keep <head> and stylesheet tags so CSS rules are preserved
+        const tag = el.tagName?.toUpperCase();
+        if (tag === 'HEAD' || tag === 'STYLE' || tag === 'LINK') return false;
+        if (document.head && document.head.contains(el)) return false;
+        // Skip cloning unrelated DOM branches
+        return true;
+      },
+      onclone: (clonedDoc) => {
         const hiddenElements = clonedDoc.querySelectorAll('.print\\:hidden');
-        hiddenElements.forEach(el => {
+        hiddenElements.forEach((el) => {
           (el as HTMLElement).style.display = 'none';
         });
 
-        if (isPdf) {
-          const clonedCard = (clonedDoc.getElementById('invoice-card') || clonedDoc.body.firstElementChild) as HTMLElement;
-          if (clonedCard) {
+        const clonedCard = (clonedDoc.getElementById('invoice-card') ||
+          clonedDoc.getElementById('pdf-export-card') ||
+          (element.id ? clonedDoc.getElementById(element.id) : null)) as HTMLElement | null;
+
+        if (clonedCard) {
+          // Ensure no scrollable/fixed ancestor clips the card when the user has scrolled the preview
+          let curr: HTMLElement | null = clonedCard.parentElement;
+          while (curr && curr !== clonedDoc.body && curr !== clonedDoc.documentElement) {
+            curr.style.position = 'static';
+            curr.style.overflow = 'visible';
+            curr.style.height = 'auto';
+            curr.style.maxHeight = 'none';
+            curr = curr.parentElement;
+          }
+
+          clonedCard.style.margin = '0';
+          clonedCard.style.width = `${targetWidth}px`;
+          clonedCard.style.maxWidth = 'none';
+
+          // Lock all images inside the cloned card to compact pixel bounds so html2canvas never renders intrinsic oversized dimensions
+          const clonedImages = Array.from(clonedCard.querySelectorAll('img'));
+          clonedImages.forEach((img, idx) => {
+            const origImg = images[idx];
+            const rect = origImg?.getBoundingClientRect();
+            const w = rect && rect.width > 0 && rect.width <= 64 ? Math.round(rect.width) : 42;
+            const h = rect && rect.height > 0 && rect.height <= 64 ? Math.round(rect.height) : 42;
+            img.style.width = `${w}px`;
+            img.style.height = `${h}px`;
+            img.style.maxWidth = `${w}px`;
+            img.style.maxHeight = `${h}px`;
+            img.style.objectFit = 'contain';
+            img.setAttribute('width', String(w));
+            img.setAttribute('height', String(h));
+          });
+
+          if (isPdf) {
             const cardWidth = targetWidth;
             const pageHeightPx = Math.floor(cardWidth * (297 / 210)); // ~1202px for 850px width
 
-            const breakableElements = Array.from(clonedCard.querySelectorAll('tr, .break-inside-avoid'));
+            const breakableElements = Array.from(
+              clonedCard.querySelectorAll('tr, .break-inside-avoid')
+            );
 
-            breakableElements.forEach(el => {
-              const cardRect = clonedCard.getBoundingClientRect();
+            const cardRect = clonedCard.getBoundingClientRect();
+
+            breakableElements.forEach((el) => {
               const elRect = el.getBoundingClientRect();
 
               const topRelativeToCard = elRect.top - cardRect.top;
@@ -82,8 +155,8 @@ export async function captureElementToCanvas(containerEl: HTMLElement, customWid
               const endPage = Math.floor(bottomRelativeToCard / pageHeightPx) + 1;
 
               if (endPage > startPage && topRelativeToCard < startPage * pageHeightPx) {
-                const shiftNeeded = (startPage * pageHeightPx) - topRelativeToCard;
-                
+                const shiftNeeded = startPage * pageHeightPx - topRelativeToCard;
+
                 if (el.tagName.toLowerCase() === 'tr') {
                   const spacer = clonedDoc.createElement('tr');
                   spacer.style.height = `${shiftNeeded + 2}px`;
@@ -108,8 +181,6 @@ export async function captureElementToCanvas(containerEl: HTMLElement, customWid
               }
             });
 
-            // Adjust cloned card height to exact integer multiple of A4 page height
-            // This prevents leftover float margin creating an unwanted blank page in jsPDF
             const rawHeight = clonedCard.scrollHeight || clonedCard.offsetHeight;
             const totalPages = Math.max(1, Math.ceil((rawHeight - 10) / pageHeightPx));
             const exactTargetHeight = totalPages * pageHeightPx;
@@ -120,22 +191,20 @@ export async function captureElementToCanvas(containerEl: HTMLElement, customWid
             clonedCard.style.boxSizing = 'border-box';
           }
         }
-      }
+      },
     });
-    
-    // Clean up
+
     if (parent) {
-       parent.style.opacity = '0.01';
-       parent.style.zIndex = '-9999';
+      parent.style.opacity = '0.01';
+      parent.style.zIndex = '-9999';
     }
-    
+
     return canvas;
   } catch (error: any) {
     if (parent) {
-       parent.style.opacity = '0.01';
-       parent.style.zIndex = '-9999';
+      parent.style.opacity = '0.01';
+      parent.style.zIndex = '-9999';
     }
-    // Prevent circular JSON errors when logging to AI Studio console
     throw new Error(`html2canvas failed: ${error?.message || String(error)}`);
   }
 }

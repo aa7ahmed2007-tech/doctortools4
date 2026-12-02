@@ -11,6 +11,7 @@ export default function Inventory() {
   
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('الكل');
+  const [visibleCount, setVisibleCount] = useState(50);
   
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isCategoryModalOpen, setIsCategoryModalOpen] = useState(false);
@@ -81,6 +82,14 @@ export default function Inventory() {
       );
     });
   }, [inventory, searchTerm, selectedCategory]);
+
+  const visibleInventory = useMemo(() => {
+    return filteredInventory.slice(0, visibleCount);
+  }, [filteredInventory, visibleCount]);
+
+  useEffect(() => {
+    setVisibleCount(50);
+  }, [searchTerm, selectedCategory]);
 
   const generateAutoCode = () => {
     return Math.floor(Math.random() * 899999999999 + 100000000000).toString();
@@ -304,7 +313,7 @@ export default function Inventory() {
               <p className="font-bold">لا توجد منتجات مطابقة للبحث</p>
             </div>
           ) : (
-            filteredInventory.map((item) => (
+            visibleInventory.map((item) => (
               <div 
                 key={item.id}
                 className="bg-[#F5F8FF] dark:bg-[#181429] border border-[#E1EAF8] dark:border-[#25203B] rounded-xl p-4 space-y-3 transition-shadow"
@@ -422,7 +431,7 @@ export default function Inventory() {
                   </td>
                 </tr>
               ) : (
-                filteredInventory.map((item) => (
+                visibleInventory.map((item) => (
                   <tr key={item.id} className="hover:bg-[#F5F8FF]/70 dark:hover:bg-[#181429]/70 transition-colors">
                     <td className="px-6 py-4 font-mono font-bold text-[#0A041A] dark:text-[#F4F7FF] tabular-nums">{item.code}</td>
                     <td className="px-6 py-4">
@@ -464,6 +473,25 @@ export default function Inventory() {
             </tbody>
           </table>
         </div>
+
+        {filteredInventory.length > visibleCount && (
+          <div className="p-4 border-t border-[#E1EAF8] dark:border-[#25203B] bg-[#F5F8FF]/60 dark:bg-[#181429]/60 flex flex-wrap items-center justify-center gap-3">
+            <button
+              type="button"
+              onClick={() => setVisibleCount(prev => prev + 50)}
+              className="px-5 py-2.5 bg-[#5496FA] hover:bg-[#3B82F6] text-white rounded-xl text-xs sm:text-sm font-bold cursor-pointer transition-colors shadow-xs whitespace-nowrap"
+            >
+              عرض المزيد ({Math.min(50, filteredInventory.length - visibleCount)} صنف إضافي)
+            </button>
+            <button
+              type="button"
+              onClick={() => setVisibleCount(filteredInventory.length)}
+              className="px-4 py-2.5 bg-white dark:bg-[#110E1E] border border-[#D4E1F5] dark:border-[#2E284A] text-[#0A041A] dark:text-[#F4F7FF] hover:bg-[#EEF4FE] dark:hover:bg-[#25203B] rounded-xl text-xs sm:text-sm font-bold cursor-pointer transition-colors whitespace-nowrap"
+            >
+              عرض الكل ({filteredInventory.length})
+            </button>
+          </div>
+        )}
       </div>
 
       {isModalOpen && (

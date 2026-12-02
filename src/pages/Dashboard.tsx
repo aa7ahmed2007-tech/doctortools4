@@ -76,6 +76,21 @@ export default function Dashboard() {
               مرحباً بك في {businessProfile?.name || 'Doctor Tools'}
            </h2>
            <p className="text-[#A1ABCA] text-sm md:text-base">{businessProfile?.description || 'نظام متكامل لإدارة قطع غيار السيارات والعدد والأدوات'}</p>
+           {(() => {
+             try {
+               const ts = localStorage.getItem('doctor_tools_last_auto_backup_at');
+               if (!ts) return null;
+               const formatted = new Date(ts).toLocaleString('ar-EG', { dateStyle: 'short', timeStyle: 'short' });
+               return (
+                 <div className="mt-2.5 inline-flex items-center gap-1.5 bg-[#181429] border border-[#2B2544] px-3 py-1.5 rounded-lg text-xs font-bold text-[#FAB55A]">
+                   <span>آخر نسخة احتياطية تلقائية:</span>
+                   <span dir="ltr" className="tabular-nums">{formatted}</span>
+                 </div>
+               );
+             } catch {
+               return null;
+             }
+           })()}
         </div>
         <div className="flex gap-3 w-full md:w-auto relative z-10 shrink-0">
            <Link to="/inventory" className="flex-1 md:flex-none justify-center bg-[#181429] border border-[#2B2544] text-white px-5 py-3 rounded-xl font-bold text-sm flex items-center gap-2 hover:bg-[#201B36] transition-colors whitespace-nowrap">
@@ -178,9 +193,11 @@ export default function Dashboard() {
               ) : (
                 recentInvoices.map((inv) => {
                   const customerName = inv.customCustomerName || customerMap.get(inv.customerId) || 'عميل نقدي';
+                  const isPaymentVoucher = !inv.isQuote && inv.items.length === 0 && inv.total === 0;
                   const isFullyPaid = inv.paid >= inv.total;
                   const isPartiallyPaid = inv.paid > 0 && inv.paid < inv.total;
                   const formattedDate = formatArabicDateTime(inv.date);
+                  const displayAmount = isPaymentVoucher ? inv.paid : inv.total;
 
                   return (
                     <div 
@@ -189,12 +206,22 @@ export default function Dashboard() {
                     >
                       <div className="min-w-0">
                         <div className="flex items-center gap-2 flex-wrap">
-                          <span className="font-mono text-xs font-bold text-[#2E74E8] dark:text-[#5496FA] tabular-nums">
-                            SA-{inv.invoiceNumber}
+                          <span dir="ltr" className="inline-block font-mono text-xs font-extrabold text-[#2E74E8] dark:text-[#5496FA] tabular-nums whitespace-nowrap">
+                            #{inv.invoiceNumber}
                           </span>
-                          <span className={`text-[11px] font-bold ${isFullyPaid ? 'text-[#0F9D6E] dark:text-emerald-400' : isPartiallyPaid ? 'text-[#B0650B] dark:text-[#FAB55A]' : 'text-[#DC2626] dark:text-red-400'}`}>
-                            {isFullyPaid ? 'نقدي' : isPartiallyPaid ? 'جزئي' : 'آجل'}
-                          </span>
+                          {isPaymentVoucher ? (
+                            <span className="text-[11px] font-bold text-[#2E74E8] dark:text-[#5496FA] whitespace-nowrap">
+                              سند قبض
+                            </span>
+                          ) : inv.isQuote ? (
+                            <span className="text-[11px] font-bold text-[#B0650B] dark:text-[#FAB55A] whitespace-nowrap">
+                              عرض سعر
+                            </span>
+                          ) : (
+                            <span className={`text-[11px] font-bold whitespace-nowrap ${isFullyPaid ? 'text-[#0F9D6E] dark:text-emerald-400' : isPartiallyPaid ? 'text-[#B0650B] dark:text-[#FAB55A]' : 'text-[#DC2626] dark:text-red-400'}`}>
+                              {isFullyPaid ? 'نقدي' : isPartiallyPaid ? 'جزئي' : 'آجل'}
+                            </span>
+                          )}
                         </div>
                         <h4 className="font-bold text-[#0A041A] dark:text-[#F4F7FF] text-sm truncate mt-0.5">
                           {customerName}
@@ -205,8 +232,8 @@ export default function Dashboard() {
                       </div>
 
                       <div className="text-left shrink-0">
-                        <span className="font-extrabold text-sm text-[#0A041A] dark:text-[#F4F7FF] tabular-nums block">
-                          {inv.total.toLocaleString()} <span className="text-[10px] font-medium text-[#78839E] dark:text-[#7781A3]">ج.م</span>
+                        <span className="font-extrabold text-sm text-[#0A041A] dark:text-[#F4F7FF] tabular-nums block whitespace-nowrap">
+                          {displayAmount.toLocaleString()} <span className="text-[10px] font-medium text-[#78839E] dark:text-[#7781A3]">ج.م</span>
                         </span>
                         <Link 
                           to="/invoices" 
@@ -229,32 +256,40 @@ export default function Dashboard() {
                         <th className="py-3.5 px-6 font-bold whitespace-nowrap">رقم الفاتورة</th>
                         <th className="py-3.5 px-6 font-bold whitespace-nowrap">العميل</th>
                         <th className="py-3.5 px-6 font-bold whitespace-nowrap">التاريخ والوقت</th>
-                        <th className="py-3.5 px-6 font-bold text-center whitespace-nowrap">طريقة الدفع</th>
-                        <th className="py-3.5 px-6 font-bold text-left whitespace-nowrap">المبلغ الإجمالي</th>
+                        <th className="py-3.5 px-6 font-bold text-center whitespace-nowrap">الحالة / الدفع</th>
+                        <th className="py-3.5 px-6 font-bold text-left whitespace-nowrap">المبلغ</th>
                      </tr>
                   </thead>
                    <tbody className="divide-y divide-[#EEF4FE] dark:divide-[#25203B]">
                      {recentInvoices.map((inv) => {
                        const customerName = inv.customCustomerName || customerMap.get(inv.customerId) || 'عميل نقدي';
+                       const isPaymentVoucher = !inv.isQuote && inv.items.length === 0 && inv.total === 0;
                        const isFullyPaid = inv.paid >= inv.total;
                        const isPartiallyPaid = inv.paid > 0 && inv.paid < inv.total;
                        const formattedDate = formatArabicDateTime(inv.date);
+                       const displayAmount = isPaymentVoucher ? inv.paid : inv.total;
 
                        return (
                          <tr key={inv.id} className="hover:bg-[#F5F8FF] dark:hover:bg-[#181429] transition-colors">
-                           <td className="py-3.5 px-6 font-bold text-[#2E74E8] dark:text-[#5496FA] tabular-nums">SA-{inv.invoiceNumber}</td>
-                           <td className="py-3.5 px-6 font-bold text-[#0A041A] dark:text-[#F4F7FF]">{customerName}</td>
+                           <td className="py-3.5 px-6 font-mono font-extrabold text-[#2E74E8] dark:text-[#5496FA] tabular-nums whitespace-nowrap">
+                             <span dir="ltr" className="inline-block">#{inv.invoiceNumber}</span>
+                           </td>
+                           <td className="py-3.5 px-6 font-bold text-[#0A041A] dark:text-[#F4F7FF] whitespace-nowrap">{customerName}</td>
                            <td className="py-3.5 px-6 text-[#78839E] dark:text-[#7781A3] tabular-nums whitespace-nowrap">{formattedDate}</td>
-                           <td className="py-3.5 px-6 text-center">
-                             {isFullyPaid ? (
-                               <span className="px-2.5 py-1 bg-[#ECFDF5] dark:bg-emerald-500/12 text-[#0F9D6E] dark:text-emerald-400 rounded-lg text-xs font-bold">نقدي</span>
+                           <td className="py-3.5 px-6 text-center whitespace-nowrap">
+                             {isPaymentVoucher ? (
+                               <span className="px-2.5 py-1 bg-[#EEF4FE] dark:bg-[#5496FA]/15 text-[#2E74E8] dark:text-[#5496FA] border border-[#5496FA]/30 rounded-lg text-xs font-bold whitespace-nowrap">سند قبض</span>
+                             ) : inv.isQuote ? (
+                               <span className="px-2.5 py-1 bg-[#FFF6E6] dark:bg-[#FAB55A]/15 text-[#B0650B] dark:text-[#FAB55A] rounded-lg text-xs font-bold whitespace-nowrap">عرض سعر</span>
+                             ) : isFullyPaid ? (
+                               <span className="px-2.5 py-1 bg-[#ECFDF5] dark:bg-emerald-500/12 text-[#0F9D6E] dark:text-emerald-400 rounded-lg text-xs font-bold whitespace-nowrap">نقدي</span>
                              ) : isPartiallyPaid ? (
-                               <span className="px-2.5 py-1 bg-[#FFF6E6] dark:bg-[#FAB55A]/15 text-[#B0650B] dark:text-[#FAB55A] rounded-lg text-xs font-bold">جزئي</span>
+                               <span className="px-2.5 py-1 bg-[#FFF6E6] dark:bg-[#FAB55A]/15 text-[#B0650B] dark:text-[#FAB55A] rounded-lg text-xs font-bold whitespace-nowrap">جزئي</span>
                              ) : (
-                               <span className="px-2.5 py-1 bg-[#FEF2F2] dark:bg-red-500/12 text-[#DC2626] dark:text-red-400 rounded-lg text-xs font-bold">آجل</span>
+                               <span className="px-2.5 py-1 bg-[#FEF2F2] dark:bg-red-500/12 text-[#DC2626] dark:text-red-400 rounded-lg text-xs font-bold whitespace-nowrap">آجل</span>
                              )}
                            </td>
-                           <td className="py-3.5 px-6 font-extrabold text-[#0A041A] dark:text-[#F4F7FF] text-left tabular-nums">{inv.total.toLocaleString()} <span className="text-xs font-bold text-[#78839E] dark:text-[#7781A3]">ج.م</span></td>
+                           <td className="py-3.5 px-6 font-extrabold text-[#0A041A] dark:text-[#F4F7FF] text-left tabular-nums whitespace-nowrap">{displayAmount.toLocaleString()} <span className="text-xs font-bold text-[#78839E] dark:text-[#7781A3]">ج.م</span></td>
                          </tr>
                        );
                      })}

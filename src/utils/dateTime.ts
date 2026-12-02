@@ -1,3 +1,34 @@
+// Reusable singleton Intl.DateTimeFormat instances (avoids creating C++ ICU formatters on every row render)
+const AR_DATE_FORMATTER = new Intl.DateTimeFormat('ar-EG', {
+  year: 'numeric',
+  month: 'numeric',
+  day: 'numeric',
+});
+
+const AR_TIME_FORMATTER = new Intl.DateTimeFormat('ar-EG', {
+  hour: '2-digit',
+  minute: '2-digit',
+  hour12: true,
+});
+
+const MAX_CACHE_SIZE = 4000;
+const parsedTimestampCache = new Map<string, number>();
+const formattedDateCache = new Map<number, string>();
+const formattedTimeCache = new Map<number, string>();
+const formattedDateTimeCache = new Map<number, string>();
+
+function parseStringTimestampCached(trimmed: string): number {
+  const cached = parsedTimestampCache.get(trimmed);
+  if (cached !== undefined) return cached;
+
+  const ts = Date.parse(trimmed);
+  if (parsedTimestampCache.size >= MAX_CACHE_SIZE) {
+    parsedTimestampCache.clear();
+  }
+  parsedTimestampCache.set(trimmed, ts);
+  return ts;
+}
+
 export function parseFlexibleDate(value?: unknown): Date | null {
   if (value === null || value === undefined || value === '') return null;
 
@@ -14,8 +45,8 @@ export function parseFlexibleDate(value?: unknown): Date | null {
   if (typeof value === 'string') {
     const trimmed = value.trim();
     if (!trimmed) return null;
-    const d = new Date(trimmed);
-    return Number.isNaN(d.getTime()) ? null : d;
+    const ts = parseStringTimestampCached(trimmed);
+    return Number.isNaN(ts) ? null : new Date(ts);
   }
 
   if (typeof value === 'object') {
@@ -31,6 +62,25 @@ export function parseFlexibleDate(value?: unknown): Date | null {
   }
 
   return null;
+}
+
+export function parseFlexibleTimestamp(value?: unknown): number {
+  if (value === null || value === undefined || value === '') return 0;
+  if (typeof value === 'number') {
+    return Number.isFinite(value) && value > 0 ? value : 0;
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) return 0;
+    const ts = parseStringTimestampCached(trimmed);
+    return Number.isNaN(ts) ? 0 : ts;
+  }
+  if (value instanceof Date) {
+    const ts = value.getTime();
+    return Number.isNaN(ts) ? 0 : ts;
+  }
+  const d = parseFlexibleDate(value);
+  return d ? d.getTime() : 0;
 }
 
 /**
@@ -61,16 +111,18 @@ export function fromDateTimeLocalValue(localValue?: string): string {
  * Converts a `<input type="datetime-local" />` value into Unix epoch milliseconds.
  */
 export function fromDateTimeLocalToTimestamp(localValue?: string): number {
-  const parsed = parseFlexibleDate(localValue);
-  return (parsed ?? new Date()).getTime();
+  const ts = parseFlexibleTimestamp(localValue);
+  return ts > 0 ? ts : Date.now();
 }
 
 /**
  * Returns the effective chronological timestamp for any entity that has optional `date` and/or `createdAt`.
  */
 export function getRecordTimestamp(record: { date?: string; createdAt?: number }): number {
-  const parsedDate = parseFlexibleDate(record.date);
-  if (parsedDate) return parsedDate.getTime();
+  if (record.date) {
+    const ts = parseFlexibleTimestamp(record.date);
+    if (ts > 0) return ts;
+  }
   return typeof record.createdAt === 'number' && Number.isFinite(record.createdAt) ? record.createdAt : 0;
 }
 
@@ -78,35 +130,52 @@ export function getRecordTimestamp(record: { date?: string; createdAt?: number }
  * Formats date only in Arabic (Egypt locale).
  */
 export function formatArabicDate(value?: unknown, fallback = '-'): string {
-  const date = parseFlexibleDate(value);
-  if (!date) return fallback;
-  return date.toLocaleDateString('ar-EG', {
-    year: 'numeric',
-    month: 'numeric',
-    day: 'numeric',
-  });
+  const ts = parseFlexibleTimestamp(value);
+  if (ts <= 0) return fallback;
+
+  const cached = formattedDateCache.get(ts);
+  if (cached !== undefined) return cached;
+
+  const formatted = AR_DATE_FORMATTER.format(new Date(ts));
+  if (formattedDateCache.size >= MAX_CACHE_SIZE) {
+    formattedDateCache.clear();
+  }
+  formattedDateCache.set(ts, formatted);
+  return formatted;
 }
 
 /**
  * Formats time only in Arabic 12-hour format (e.g. `03:45 م`).
  */
 export function formatArabicTime(value?: unknown, fallback = ''): string {
-  const date = parseFlexibleDate(value);
-  if (!date) return fallback;
-  return date.toLocaleTimeString('ar-EG', {
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: true,
-  });
+  const ts = parseFlexibleTimestamp(value);
+  if (ts <= 0) return fallback;
+
+  const cached = formattedTimeCache.get(ts);
+  if (cached !== undefined) return cached;
+
+  const formatted = AR_TIME_FORMATTER.format(new Date(ts));
+  if (formattedTimeCache.size >= MAX_CACHE_SIZE) {
+    formattedTimeCache.clear();
+  }
+  formattedTimeCache.set(ts, formatted);
+  return formatted;
 }
 
 /**
  * Formats both date and time cleanly for RTL tables, cards, ledgers, and printouts.
  */
 export function formatArabicDateTime(value?: unknown, fallback = '-'): string {
-  const date = parseFlexibleDate(value);
-  if (!date) return fallback;
-  const dateStr = formatArabicDate(date);
-  const timeStr = formatArabicTime(date);
-  return `${dateStr} • ${timeStr}`;
+  const ts = parseFlexibleTimestamp(value);
+  if (ts <= 0) return fallback;
+
+  const cached = formattedDateTimeCache.get(ts);
+  if (cached !== undefined) return cached;
+
+  const formatted = `${formatArabicDate(ts)} • ${formatArabicTime(ts)}`;
+  if (formattedDateTimeCache.size >= MAX_CACHE_SIZE) {
+    formattedDateTimeCache.clear();
+  }
+  formattedDateTimeCache.set(ts, formatted);
+  return formatted;
 }

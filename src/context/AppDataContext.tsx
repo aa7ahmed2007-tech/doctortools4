@@ -119,7 +119,7 @@ function mergeLocalSources<T extends { id: string; updatedAt?: number }>(
 
 const saveStorageDebounced = (() => {
   const timers: Record<string, ReturnType<typeof setTimeout>> = {};
-  return <T,>(key: string, data: T, delay = 200) => {
+  return <T,>(key: string, data: T, delay = 600) => {
     if (timers[key]) clearTimeout(timers[key]);
     timers[key] = setTimeout(() => {
       try {
@@ -127,7 +127,7 @@ const saveStorageDebounced = (() => {
       } catch (e) {
         console.warn('LocalStorage save failed:', e);
       }
-    }, delay);
+    }, Math.max(delay, 300));
   };
 })();
 
@@ -424,7 +424,7 @@ type AppDataContextType = {
   deleteInvoice: (id: string) => Promise<void>;
   
   createPurchase: (purchase: Omit<PurchaseOrder, 'id'>) => Promise<void>;
-  recordCustomerPayment: (customerId: string, amount: number, customDate?: string) => Promise<void>;
+  recordCustomerPayment: (customerId: string, amount: number, customDate?: string) => Promise<string | undefined>;
   recordSupplierPayment: (supplierId: string, amount: number, customDate?: string) => Promise<void>;
   
   markAllNotificationsRead: () => Promise<void>;
@@ -515,12 +515,12 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
   
   const [invoices, setInvoices] = useState<Invoice[]>(() => {
     const list = loadStorage<Invoice[]>('doctor_tools_invoices', []);
-    return [...list].sort((a, b) => new Date(b.date || 0).getTime() - new Date(a.date || 0).getTime());
+    return [...list].sort((a, b) => getRecordTimestamp(b) - getRecordTimestamp(a));
   });
   
   const [purchases, setPurchases] = useState<PurchaseOrder[]>(() => {
     const list = loadStorage<PurchaseOrder[]>('doctor_tools_purchases', []);
-    return [...list].sort((a, b) => new Date(b.date || 0).getTime() - new Date(a.date || 0).getTime());
+    return [...list].sort((a, b) => getRecordTimestamp(b) - getRecordTimestamp(a));
   });
   
   const [notifications, setNotifications] = useState<AppNotification[]>(() =>
@@ -1165,6 +1165,44 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     }
   }, [canUseCloud, syncSessionKey, syncNow]);
 
+  // Automatically generate and store a full system backup in localStorage every 24 hours
+  useEffect(() => {
+    if (!uid) return;
+    const checkAndRunAutoBackup = () => {
+      try {
+        const lastAutoBackupKey = 'doctor_tools_last_auto_backup_ts';
+        const lastTs = Number(localStorage.getItem(lastAutoBackupKey) || 0);
+        const now = Date.now();
+        const TWENTY_FOUR_HOURS = 24 * 60 * 60 * 1000;
+
+        if (now - lastTs >= TWENTY_FOUR_HOURS) {
+          const current = latestStateRef.current;
+          const autoBackup = buildFullSystemBackup({
+            businessProfile: current.businessProfile,
+            categories: current.categories,
+            categoriesDocs: current.categoriesDocs,
+            inventory: current.inventory,
+            customers: current.customers,
+            suppliers: current.suppliers,
+            invoices: current.invoices,
+            purchases: current.purchases,
+            notifications: current.notifications,
+          });
+          
+          localStorage.setItem('doctor_tools_last_auto_backup_at', autoBackup.exportedAt);
+          localStorage.setItem(lastAutoBackupKey, String(now));
+          localStorage.setItem('doctor_tools_auto_backup_file', JSON.stringify(autoBackup));
+        }
+      } catch (e) {
+        console.warn('Auto backup failed:', e);
+      }
+    };
+
+    checkAndRunAutoBackup();
+    const interval = setInterval(checkAndRunAutoBackup, 60 * 60 * 1000); // Check every hour
+    return () => clearInterval(interval);
+  }, [uid]);
+
   // Automatically reconcile any offline changes when internet connection returns
   useEffect(() => {
     if (!canUseCloud || !uid) return;
@@ -1306,9 +1344,8 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
         updateStat({ invoices: snap.size });
         const list = snap.docs
           .map(d => ({ ...d.data(), id: d.id } as Invoice))
-          .sort((a, b) => new Date(b.date || 0).getTime() - new Date(a.date || 0).getTime());
+          .sort((a, b) => getRecordTimestamp(b) - getRecordTimestamp(a));
         setInvoices(list);
-        saveStorageDebounced('doctor_tools_invoices', list, 0);
       }, (e) => {
         handleFirestoreError(e, OperationType.LIST, `users/${uid}/invoices`);
         setSyncStatus('error');
@@ -1323,9 +1360,8 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
         updateStat({ purchases: snap.size });
         const list = snap.docs
           .map(d => ({ ...d.data(), id: d.id } as PurchaseOrder))
-          .sort((a, b) => new Date(b.date || 0).getTime() - new Date(a.date || 0).getTime());
+          .sort((a, b) => getRecordTimestamp(b) - getRecordTimestamp(a));
         setPurchases(list);
-        saveStorageDebounced('doctor_tools_purchases', list, 0);
       }, (e) => {
         handleFirestoreError(e, OperationType.LIST, `users/${uid}/purchases`);
         setSyncStatus('error');
@@ -2008,6 +2044,8 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
         await batch.commit();
       }, `users/${uid}/invoices/${newId}`, OperationType.CREATE);
     }
+
+    return newId;
   }, [canUseCloud, customers, invoices.length, uid]);
 
   const recordSupplierPayment = useCallback(async (supplierId: string, amount: number, customDate?: string) => {

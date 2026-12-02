@@ -3,7 +3,7 @@ import { Plus, Search, FileText, X, Printer, Edit, Trash2, ListStart, List, Barc
 import { jsPDF } from 'jspdf';
 import { useAppData } from '@/src/context/AppDataContext';
 import InvoicePrint from '../components/InvoicePrint';
-import { captureElementToCanvas } from '../utils/canvasCapture';
+import { captureElementToCanvas, canvasToBlobAsync } from '../utils/canvasCapture';
 import ConfirmDeleteModal from '../components/ConfirmDeleteModal';
 import DateTimeField from '../components/DateTimeField';
 import { toDateTimeLocalValue, fromDateTimeLocalValue, formatArabicDateTime } from '../utils/dateTime';
@@ -14,6 +14,7 @@ export default function Invoices() {
   const [viewMode, setViewMode] = useState<'create' | 'list'>('create');
   
   const [searchTerm, setSearchTerm] = useState('');
+  const [visibleCount, setVisibleCount] = useState(50);
   
   const [editingInvoiceId, setEditingInvoiceId] = useState<string | null>(null);
   const [printingInvoiceId, setPrintingInvoiceId] = useState<string | null>(null);
@@ -66,9 +67,11 @@ export default function Invoices() {
   };
 
   const captureInvoiceCanvas = async (containerEl: HTMLElement, isPdf = false): Promise<HTMLCanvasElement> => {
-    const card = (containerEl.querySelector('#invoice-card') as HTMLElement) || 
-                 (containerEl.firstElementChild as HTMLElement) || 
-                 containerEl;
+    const card =
+      (containerEl.id === 'invoice-card' ? containerEl : null) ||
+      (containerEl.closest('#invoice-card') as HTMLElement) ||
+      (containerEl.querySelector('#invoice-card') as HTMLElement) ||
+      containerEl;
 
     return await captureElementToCanvas(card, 850, isPdf);
   };
@@ -81,10 +84,10 @@ export default function Invoices() {
       const element = (printRef.current.firstElementChild || printRef.current) as HTMLElement;
       const canvas = await captureInvoiceCanvas(element);
       
-      const image = canvas.toDataURL('image/png');
-      const blob = dataURLtoBlob(image);
+      const blob = await canvasToBlobAsync(canvas, 'image/png');
       const blobUrl = URL.createObjectURL(blob);
-      const prefix = printingInvoice.isQuote ? 'quote_' : 'invoice_';
+      const isVoucher = !printingInvoice.isQuote && printingInvoice.items.length === 0 && printingInvoice.total === 0;
+      const prefix = isVoucher ? 'سند_قبض_' : printingInvoice.isQuote ? 'quote_' : 'invoice_';
       const filename = `${prefix}${printingInvoice.invoiceNumber}.png`;
       
       setDownloadPreviewUrl(blobUrl);
@@ -98,7 +101,7 @@ export default function Invoices() {
       document.body.removeChild(link);
       
       setIsSharingImage(false);
-    } catch (err) {
+    } catch (err: any) {
       console.error('Error downloading invoice image:', err?.message || String(err));
       setIsSharingImage(false);
       alert('حدث خطأ أثناء محاولة حفظ المستند كصورة');
@@ -118,19 +121,19 @@ export default function Invoices() {
     const pdfWidth = pdf.internal.pageSize.getWidth();
     const pdfHeight = pdf.internal.pageSize.getHeight();
 
-    const imgData = canvas.toDataURL('image/png', 1.0);
+    const imgData = canvas.toDataURL('image/jpeg', 0.92);
     const imgHeight = (canvas.height * pdfWidth) / canvas.width;
 
     let heightLeft = imgHeight;
     let position = 0;
 
-    pdf.addImage(imgData, 'PNG', 0, position, pdfWidth, imgHeight, undefined, 'FAST');
+    pdf.addImage(imgData, 'JPEG', 0, position, pdfWidth, imgHeight, undefined, 'FAST');
     heightLeft -= pdfHeight;
 
     while (heightLeft > 2) {
       position -= pdfHeight;
       pdf.addPage();
-      pdf.addImage(imgData, 'PNG', 0, position, pdfWidth, imgHeight, undefined, 'FAST');
+      pdf.addImage(imgData, 'JPEG', 0, position, pdfWidth, imgHeight, undefined, 'FAST');
       heightLeft -= pdfHeight;
     }
 
@@ -191,8 +194,7 @@ export default function Invoices() {
 
       const canvas = await captureInvoiceCanvas(element);
 
-      const image = canvas.toDataURL('image/png');
-      const blob = dataURLtoBlob(image);
+      const blob = await canvasToBlobAsync(canvas, 'image/png');
       const blobUrl = URL.createObjectURL(blob);
       const prefix = inv.isQuote ? 'quote_' : 'invoice_';
       const filename = `${prefix}${inv.invoiceNumber}.png`;
@@ -268,6 +270,14 @@ export default function Invoices() {
     });
   }, [invoices, customerMap, searchTerm]);
 
+  const visibleInvoices = useMemo(() => {
+    return filteredInvoices.slice(0, visibleCount);
+  }, [filteredInvoices, visibleCount]);
+
+  useEffect(() => {
+    setVisibleCount(50);
+  }, [searchTerm]);
+
   const searchResults = useMemo(() => {
     if (!itemSearchText.trim()) return [];
     const term = itemSearchText.toLowerCase();
@@ -284,7 +294,7 @@ export default function Invoices() {
       (i.name && i.name.toLowerCase().includes(term)) || 
       (i.code && i.code.toLowerCase().includes(term)) ||
       (i.brand && i.brand.toLowerCase().includes(term))
-    );
+    ).slice(0, 30);
   }, [itemSearchText, inventory, autoScannerActive]);
 
   useEffect(() => {
@@ -538,65 +548,66 @@ export default function Invoices() {
     setItemSearchText('');
   };
 
+  if (printingInvoice) {
+    return (
+      <div className="fixed inset-0 !m-0 z-[100] w-screen h-screen overflow-y-auto print:bg-transparent print:backdrop-blur-none print:p-0 bg-[#F5F8FF] dark:bg-[#090712] print:static print:w-auto print:h-auto print:overflow-visible print:block transition-colors">
+        <div className="p-3 sm:p-4 flex flex-wrap sm:flex-nowrap gap-2 sm:gap-3 justify-center items-center border-b border-[#E1EAF8] dark:border-[#25203B] print:hidden bg-white dark:bg-[#110E1E] shadow-sm sticky top-0 z-10">
+          <button 
+            onClick={() => {
+              setTimeout(() => window.print(), 100);
+            }}
+            className="px-4 sm:px-5 py-2.5 bg-[#5496FA] text-white rounded-xl text-sm font-bold hover:bg-[#3B82F6] flex items-center gap-2 cursor-pointer shadow-sm shadow-[#5496FA]/25 transition-colors whitespace-nowrap"
+          >
+            <Printer className="w-4 h-4 sm:w-5 sm:h-5" />
+            طباعة {printingInvoice.isQuote ? 'عرض السعر' : (printingInvoice.items.length === 0 && printingInvoice.total === 0) ? 'سند القبض' : 'الفاتورة'}
+          </button>
+          <button 
+            onClick={downloadAsImage}
+            disabled={isSharingImage}
+            className="px-4 sm:px-5 py-2.5 bg-[#0F9D6E] text-white rounded-xl text-sm font-bold hover:bg-[#0D855C] flex items-center gap-2 cursor-pointer shadow-sm disabled:opacity-75 disabled:cursor-wait transition-colors whitespace-nowrap"
+          >
+            {isSharingImage ? <Loader2 className="w-4 h-4 sm:w-5 sm:h-5 animate-spin" /> : <Download className="w-4 h-4 sm:w-5 sm:h-5" />}
+            {isSharingImage ? 'جاري المعالجة...' : 'تحميل كصورة'}
+          </button>
+          <button 
+            onClick={downloadAsPdf}
+            disabled={isSharingImage}
+            className="px-4 sm:px-5 py-2.5 bg-[#EF4444] text-white rounded-xl text-sm font-bold hover:bg-[#DC2626] flex items-center gap-2 cursor-pointer shadow-sm disabled:opacity-75 disabled:cursor-wait transition-colors whitespace-nowrap"
+          >
+            {isSharingImage ? <Loader2 className="w-4 h-4 sm:w-5 sm:h-5 animate-spin" /> : <FileText className="w-4 h-4 sm:w-5 sm:h-5" />}
+            {isSharingImage ? 'جاري المعالجة...' : 'تحميل PDF'}
+          </button>
+          {downloadPreviewUrl && (
+            <button 
+              onClick={handleMobileShare}
+              className="px-4 sm:px-5 py-2.5 bg-[#FAB55A] text-[#0A041A] rounded-xl text-sm font-bold hover:bg-[#F2A541] flex items-center gap-2 cursor-pointer shadow-sm transition-colors whitespace-nowrap"
+            >
+              <Share2 className="w-4 h-4 sm:w-5 sm:h-5" />
+              مشاركة
+            </button>
+          )}
+          <button 
+            onClick={() => setPrintingInvoiceId(null)}
+            className="px-4 sm:px-5 py-2.5 bg-[#F5F8FF] dark:bg-[#181429] text-[#0A041A] dark:text-[#F4F7FF] border border-[#E1EAF8] dark:border-[#2E284A] rounded-xl text-sm font-bold hover:bg-[#EEF4FE] dark:hover:bg-[#25203B] cursor-pointer transition-colors whitespace-nowrap"
+          >
+            عودة
+          </button>
+        </div>
+        <div id="invoice-print-area" className="p-2 sm:p-8 flex justify-start sm:justify-center overflow-x-auto print:p-0 print:overflow-visible" ref={printRef}>
+          <InvoicePrint 
+            invoice={printingInvoice} 
+            customer={printingCustomer} 
+            inventory={inventory} 
+            profile={businessProfile}
+            allInvoices={invoices}
+          />
+        </div>
+      </div>
+    );
+  }
+
   return (
     <>
-      {printingInvoice && (
-        <div className="fixed inset-0 z-50 overflow-y-auto print:bg-transparent print:backdrop-blur-none print:p-0 bg-[#F5F8FF] dark:bg-[#090712] print:static print:h-auto print:overflow-visible print:block transition-colors">
-          <div className="p-3 sm:p-4 flex flex-wrap sm:flex-nowrap gap-2 sm:gap-3 justify-center items-center border-b border-[#E1EAF8] dark:border-[#25203B] print:hidden bg-white dark:bg-[#110E1E] shadow-sm sticky top-0 z-10">
-            <button 
-              onClick={() => {
-                setTimeout(() => window.print(), 100);
-              }}
-              className="px-4 sm:px-5 py-2.5 bg-[#5496FA] text-white rounded-xl text-sm font-bold hover:bg-[#3B82F6] flex items-center gap-2 cursor-pointer shadow-sm shadow-[#5496FA]/25 transition-colors"
-            >
-              <Printer className="w-4 h-4 sm:w-5 sm:h-5" />
-              طباعة {printingInvoice.isQuote ? 'عرض السعر' : 'الفاتورة'}
-            </button>
-            {printingInvoice.items.length <= 8 && (
-              <button 
-                onClick={downloadAsImage}
-                disabled={isSharingImage}
-                className="px-4 sm:px-5 py-2.5 bg-[#0F9D6E] text-white rounded-xl text-sm font-bold hover:bg-[#0D855C] flex items-center gap-2 cursor-pointer shadow-sm disabled:opacity-75 disabled:cursor-wait transition-colors"
-              >
-                {isSharingImage ? <Loader2 className="w-4 h-4 sm:w-5 sm:h-5 animate-spin" /> : <Download className="w-4 h-4 sm:w-5 sm:h-5" />}
-                {isSharingImage ? 'جاري المعالجة...' : 'تحميل كصورة'}
-              </button>
-            )}
-            <button 
-              onClick={downloadAsPdf}
-              disabled={isSharingImage}
-              className="px-4 sm:px-5 py-2.5 bg-[#EF4444] text-white rounded-xl text-sm font-bold hover:bg-[#DC2626] flex items-center gap-2 cursor-pointer shadow-sm disabled:opacity-75 disabled:cursor-wait transition-colors"
-            >
-              {isSharingImage ? <Loader2 className="w-4 h-4 sm:w-5 sm:h-5 animate-spin" /> : <FileText className="w-4 h-4 sm:w-5 sm:h-5" />}
-              {isSharingImage ? 'جاري المعالجة...' : 'تحميل PDF'}
-            </button>
-            {downloadPreviewUrl && (
-              <button 
-                onClick={handleMobileShare}
-                className="px-4 sm:px-5 py-2.5 bg-[#FAB55A] text-[#0A041A] rounded-xl text-sm font-bold hover:bg-[#F2A541] flex items-center gap-2 cursor-pointer shadow-sm transition-colors"
-              >
-                <Share2 className="w-4 h-4 sm:w-5 sm:h-5" />
-                مشاركة
-              </button>
-            )}
-            <button 
-              onClick={() => setPrintingInvoiceId(null)}
-              className="px-4 sm:px-5 py-2.5 bg-[#F5F8FF] dark:bg-[#181429] text-[#0A041A] dark:text-[#F4F7FF] border border-[#E1EAF8] dark:border-[#2E284A] rounded-xl text-sm font-bold hover:bg-[#EEF4FE] dark:hover:bg-[#25203B] cursor-pointer transition-colors"
-            >
-              عودة
-            </button>
-          </div>
-          <div id="invoice-print-area" className="p-2 sm:p-8 flex justify-start sm:justify-center overflow-x-auto print:p-0 print:overflow-visible" ref={printRef}>
-            <InvoicePrint 
-              invoice={printingInvoice} 
-              customer={printingCustomer} 
-              inventory={inventory} 
-              profile={businessProfile} 
-            />
-          </div>
-        </div>
-      )}
-
       <div className="space-y-6 print:hidden">
         {/* Top Toggle Bar */}
         <div className="flex flex-col sm:flex-row gap-2 sm:gap-3 p-1.5 sm:p-2 bg-white dark:bg-[#110E1E] rounded-2xl border border-[#E1EAF8] dark:border-[#25203B] shadow-xs">
@@ -1012,10 +1023,11 @@ export default function Invoices() {
                   لا توجد فواتير سابقة مسجلة
                 </div>
               ) : (
-                filteredInvoices.map((inv) => {
-                  const customer = customers.find(c => c.id === inv.customerId);
+                visibleInvoices.map((inv) => {
+                  const mappedName = customerMap.get(inv.customerId);
+                  const isPaymentVoucher = !inv.isQuote && inv.items.length === 0 && inv.total === 0;
                   const isFullyPaid = inv.paid >= inv.total;
-                  const customerName = inv.isQuote && inv.customCustomerName ? inv.customCustomerName : (customer?.name || 'عميل نقدي');
+                  const customerName = inv.isQuote && inv.customCustomerName ? inv.customCustomerName : (mappedName || 'عميل نقدي');
                   const remaining = Math.max(0, inv.total - inv.paid);
 
                   return (
@@ -1026,23 +1038,27 @@ export default function Invoices() {
                       <div className="flex justify-between items-start gap-2">
                         <div>
                           <div className="flex items-center gap-1.5 flex-wrap">
-                            <span className="tabular-nums font-extrabold text-xs text-[#2E74E8] dark:text-[#5496FA] bg-[#EEF4FE] dark:bg-[#110E1E] border border-[#5496FA]/25 px-2.5 py-0.5 rounded-lg">
+                            <span dir="ltr" className="inline-block tabular-nums font-mono font-extrabold text-xs text-[#2E74E8] dark:text-[#5496FA] bg-[#EEF4FE] dark:bg-[#110E1E] border border-[#5496FA]/25 px-2.5 py-0.5 rounded-lg whitespace-nowrap">
                               #{inv.invoiceNumber}
                             </span>
-                            {inv.isQuote ? (
-                              <span className="text-[11px] bg-[#FAB55A]/20 text-[#0A041A] dark:text-[#FAB55A] px-2.5 py-0.5 rounded-lg font-bold border border-[#FAB55A]/40">
+                            {isPaymentVoucher ? (
+                              <span className="text-[11px] bg-[#EEF4FE] dark:bg-[#5496FA]/15 text-[#2E74E8] dark:text-[#5496FA] px-2.5 py-0.5 rounded-lg font-bold border border-[#5496FA]/30 whitespace-nowrap">
+                                سند قبض
+                              </span>
+                            ) : inv.isQuote ? (
+                              <span className="text-[11px] bg-[#FAB55A]/20 text-[#0A041A] dark:text-[#FAB55A] px-2.5 py-0.5 rounded-lg font-bold border border-[#FAB55A]/40 whitespace-nowrap">
                                 عرض سعر
                               </span>
                             ) : isFullyPaid ? (
-                              <span className="text-[11px] bg-[#0F9D6E]/12 text-[#0F9D6E] px-2.5 py-0.5 rounded-lg font-bold">
+                              <span className="text-[11px] bg-[#0F9D6E]/12 text-[#0F9D6E] px-2.5 py-0.5 rounded-lg font-bold whitespace-nowrap">
                                 مدفوعة بالكامل
                               </span>
                             ) : inv.paid > 0 ? (
-                              <span className="text-[11px] bg-[#FAB55A]/20 text-[#0A041A] dark:text-[#FAB55A] px-2.5 py-0.5 rounded-lg font-bold">
+                              <span className="text-[11px] bg-[#FAB55A]/20 text-[#0A041A] dark:text-[#FAB55A] px-2.5 py-0.5 rounded-lg font-bold whitespace-nowrap">
                                 مدفوعة جزئياً
                               </span>
                             ) : (
-                              <span className="text-[11px] bg-[#EF4444]/12 text-[#EF4444] px-2.5 py-0.5 rounded-lg font-bold">
+                              <span className="text-[11px] bg-[#EF4444]/12 text-[#EF4444] px-2.5 py-0.5 rounded-lg font-bold whitespace-nowrap">
                                 آجل بالكامل
                               </span>
                             )}
@@ -1055,16 +1071,18 @@ export default function Invoices() {
                           </p>
                         </div>
 
-                        <div className="text-left">
-                          <span className="block text-[10px] text-[#78839E] dark:text-[#A1ABCA] font-semibold">الإجمالي</span>
-                          <span className="font-extrabold text-base text-[#0A041A] dark:text-[#F4F7FF] tabular-nums">
-                            {inv.total.toLocaleString()} <span className="text-[11px] font-medium">ج.م</span>
+                        <div className="text-left shrink-0">
+                          <span className="block text-[10px] text-[#78839E] dark:text-[#A1ABCA] font-semibold">
+                            {isPaymentVoucher ? 'المبلغ المحصل' : 'الإجمالي'}
+                          </span>
+                          <span className="font-extrabold text-base text-[#0A041A] dark:text-[#F4F7FF] tabular-nums whitespace-nowrap">
+                            {(isPaymentVoucher ? inv.paid : inv.total).toLocaleString()} <span className="text-[11px] font-medium">ج.م</span>
                           </span>
                         </div>
                       </div>
 
                       {/* Payment summary grid */}
-                      {!inv.isQuote && (
+                      {!inv.isQuote && !isPaymentVoucher && (
                         <div className="grid grid-cols-2 gap-2 bg-white dark:bg-[#110E1E] p-2.5 rounded-xl border border-[#E1EAF8] dark:border-[#25203B] text-xs">
                           <div>
                             <span className="text-[#78839E] dark:text-[#7781A3] block text-[10px]">المدفوع:</span>
@@ -1087,17 +1105,19 @@ export default function Invoices() {
                           className="px-3.5 py-2 bg-[#5496FA] text-white rounded-xl text-xs font-bold hover:bg-[#3B82F6] flex items-center gap-1.5 cursor-pointer shadow-xs transition-colors"
                         >
                           <Printer className="w-3.5 h-3.5" />
-                          <span>معاينة وطباعة</span>
+                          <span>{isPaymentVoucher ? 'معاينة سند القبض' : 'معاينة وطباعة'}</span>
                         </button>
 
                         <div className="flex items-center gap-1.5">
-                          <button 
-                            onClick={() => handleEditClick(inv.id)}
-                            className="p-2 text-[#47516B] dark:text-[#A1ABCA] bg-white dark:bg-[#110E1E] border border-[#E1EAF8] dark:border-[#25203B] rounded-xl hover:text-[#2E74E8] dark:hover:text-[#5496FA] hover:border-[#5496FA] transition-colors cursor-pointer"
-                            title="تعديل"
-                          >
-                            <Edit className="w-4 h-4" />
-                          </button>
+                          {!isPaymentVoucher && (
+                            <button 
+                              onClick={() => handleEditClick(inv.id)}
+                              className="p-2 text-[#47516B] dark:text-[#A1ABCA] bg-white dark:bg-[#110E1E] border border-[#E1EAF8] dark:border-[#25203B] rounded-xl hover:text-[#2E74E8] dark:hover:text-[#5496FA] hover:border-[#5496FA] transition-colors cursor-pointer"
+                              title="تعديل"
+                            >
+                              <Edit className="w-4 h-4" />
+                            </button>
+                          )}
                           <button 
                             onClick={() => handleDeleteClick(inv.id)}
                             className="p-2 text-[#EF4444] bg-[#EF4444]/10 border border-[#EF4444]/25 rounded-xl hover:bg-[#EF4444]/20 transition-colors cursor-pointer"
@@ -1118,13 +1138,13 @@ export default function Invoices() {
               <table className="w-full text-right">
                 <thead className="bg-[#EEF4FE]/70 dark:bg-[#181429] text-xs font-bold text-[#47516B] dark:text-[#A1ABCA] tracking-wide">
                   <tr>
-                    <th className="px-6 py-4">رقم الفاتورة</th>
-                    <th className="px-6 py-4">التاريخ والوقت</th>
-                    <th className="px-6 py-4">العميل</th>
-                    <th className="px-6 py-4">الإجمالي (ج.م)</th>
-                    <th className="px-6 py-4">المدفوع (ج.م)</th>
-                    <th className="px-6 py-4">الحالة</th>
-                    <th className="px-6 py-4 text-center">إجراءات</th>
+                    <th className="px-5 py-4 whitespace-nowrap">رقم الفاتورة</th>
+                    <th className="px-5 py-4 whitespace-nowrap">التاريخ والوقت</th>
+                    <th className="px-5 py-4 whitespace-nowrap">العميل</th>
+                    <th className="px-5 py-4 whitespace-nowrap">الإجمالي (ج.م)</th>
+                    <th className="px-5 py-4 whitespace-nowrap">المدفوع (ج.م)</th>
+                    <th className="px-5 py-4 whitespace-nowrap">الحالة</th>
+                    <th className="px-5 py-4 text-center whitespace-nowrap">إجراءات</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#E1EAF8] dark:divide-[#25203B] text-sm">
@@ -1133,22 +1153,26 @@ export default function Invoices() {
                        <td colSpan={7} className="px-6 py-10 text-center text-[#78839E] dark:text-[#7781A3] font-semibold">لا توجد فواتير سابقة مسجلة</td>
                     </tr>
                   ) : (
-                    filteredInvoices.map((inv) => {
-                      const customer = customers.find(c => c.id === inv.customerId);
+                    visibleInvoices.map((inv) => {
+                      const mappedName = customerMap.get(inv.customerId);
+                      const isPaymentVoucher = !inv.isQuote && inv.items.length === 0 && inv.total === 0;
                       const isFullyPaid = inv.paid >= inv.total;
-                      const customerName = inv.isQuote && inv.customCustomerName ? inv.customCustomerName : (customer?.name || 'عميل نقدي');
+                      const customerName = inv.isQuote && inv.customCustomerName ? inv.customCustomerName : (mappedName || 'عميل نقدي');
                       return (
                         <tr key={inv.id} className="hover:bg-[#F5F8FF]/70 dark:hover:bg-[#181429]/60 transition-colors">
-                          <td className="px-6 py-4 font-extrabold text-[#2E74E8] dark:text-[#5496FA] tabular-nums">#{inv.invoiceNumber}</td>
-                          <td className="px-6 py-4 text-[#47516B] dark:text-[#A1ABCA] tabular-nums whitespace-nowrap">{formatArabicDateTime(inv.date)}</td>
-                          <td className="px-6 py-4 font-bold text-[#0A041A] dark:text-[#F4F7FF]">
-                            {customerName}
-                            {inv.isQuote && <span className="mr-2 text-[10px] bg-[#FAB55A]/20 text-[#0A041A] dark:text-[#FAB55A] px-2 py-0.5 rounded-md font-bold">عرض سعر</span>}
+                          <td className="px-5 py-4 font-mono font-extrabold text-[#2E74E8] dark:text-[#5496FA] tabular-nums whitespace-nowrap">
+                            <span dir="ltr" className="inline-block">#{inv.invoiceNumber}</span>
                           </td>
-                          <td className="px-6 py-4 font-extrabold text-[#0A041A] dark:text-[#F4F7FF] tabular-nums">{inv.total.toLocaleString()}</td>
-                          <td className="px-6 py-4 font-bold text-[#0F9D6E] tabular-nums">{inv.isQuote ? '---' : inv.paid.toLocaleString()}</td>
-                          <td className="px-6 py-4">
-                            {inv.isQuote ? (
+                          <td className="px-5 py-4 text-[#47516B] dark:text-[#A1ABCA] tabular-nums whitespace-nowrap">{formatArabicDateTime(inv.date)}</td>
+                          <td className="px-5 py-4 font-bold text-[#0A041A] dark:text-[#F4F7FF] whitespace-nowrap">
+                            <span>{customerName}</span>
+                          </td>
+                          <td className="px-5 py-4 font-extrabold text-[#0A041A] dark:text-[#F4F7FF] tabular-nums whitespace-nowrap">{isPaymentVoucher ? '---' : inv.total.toLocaleString()}</td>
+                          <td className="px-5 py-4 font-bold text-[#0F9D6E] tabular-nums whitespace-nowrap">{inv.isQuote ? '---' : inv.paid.toLocaleString()}</td>
+                          <td className="px-5 py-4 whitespace-nowrap">
+                            {isPaymentVoucher ? (
+                              <span className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-[#EEF4FE] dark:bg-[#5496FA]/15 text-[#2E74E8] dark:text-[#5496FA] whitespace-nowrap border border-[#5496FA]/30">سند قبض</span>
+                            ) : inv.isQuote ? (
                               <span className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-[#FAB55A]/20 text-[#0A041A] dark:text-[#FAB55A] whitespace-nowrap border border-[#FAB55A]/40">عرض سعر معتمد</span>
                             ) : (
                               <>
@@ -1158,31 +1182,35 @@ export default function Invoices() {
                               </>
                             )}
                           </td>
-                          <td className="px-6 py-4 flex items-center justify-center gap-2">
-                            <button 
-                              type="button"
-                              onClick={() => {
-                                setPrintingInvoiceId(inv.id);
-                              }}
-                              className="p-2 text-[#47516B] dark:text-[#A1ABCA] bg-white dark:bg-[#181429] border border-[#E1EAF8] dark:border-[#2E284A] rounded-lg hover:text-[#2E74E8] dark:hover:text-[#5496FA] hover:border-[#5496FA] transition-colors cursor-pointer"
-                              title="طباعة ومعاينة الفاتورة"
-                            >
-                              <Printer className="w-4 h-4" />
-                            </button>
-                            <button 
-                              onClick={() => handleEditClick(inv.id)}
-                              className="p-2 text-[#47516B] dark:text-[#A1ABCA] bg-white dark:bg-[#181429] border border-[#E1EAF8] dark:border-[#2E284A] rounded-lg hover:text-[#0F9D6E] hover:border-[#0F9D6E] transition-colors cursor-pointer"
-                              title="تعديل"
-                            >
-                              <Edit className="w-4 h-4" />
-                            </button>
-                            <button 
-                              onClick={() => handleDeleteClick(inv.id)}
-                              className="p-2 text-[#47516B] dark:text-[#A1ABCA] bg-white dark:bg-[#181429] border border-[#E1EAF8] dark:border-[#2E284A] rounded-lg hover:text-[#EF4444] hover:border-[#EF4444] transition-colors cursor-pointer"
-                              title="حذف"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
+                          <td className="px-5 py-4 whitespace-nowrap">
+                            <div className="flex items-center justify-center gap-2">
+                              <button 
+                                type="button"
+                                onClick={() => {
+                                  setPrintingInvoiceId(inv.id);
+                                }}
+                                className="p-2 text-[#47516B] dark:text-[#A1ABCA] bg-white dark:bg-[#181429] border border-[#E1EAF8] dark:border-[#2E284A] rounded-lg hover:text-[#2E74E8] dark:hover:text-[#5496FA] hover:border-[#5496FA] transition-colors cursor-pointer"
+                                title={isPaymentVoucher ? "طباعة ومعاينة سند القبض" : "طباعة ومعاينة الفاتورة"}
+                              >
+                                <Printer className="w-4 h-4" />
+                              </button>
+                              {!isPaymentVoucher && (
+                                <button 
+                                  onClick={() => handleEditClick(inv.id)}
+                                  className="p-2 text-[#47516B] dark:text-[#A1ABCA] bg-white dark:bg-[#181429] border border-[#E1EAF8] dark:border-[#2E284A] rounded-lg hover:text-[#0F9D6E] hover:border-[#0F9D6E] transition-colors cursor-pointer"
+                                  title="تعديل"
+                                >
+                                  <Edit className="w-4 h-4" />
+                                </button>
+                              )}
+                              <button 
+                                onClick={() => handleDeleteClick(inv.id)}
+                                className="p-2 text-[#47516B] dark:text-[#A1ABCA] bg-white dark:bg-[#181429] border border-[#E1EAF8] dark:border-[#2E284A] rounded-lg hover:text-[#EF4444] hover:border-[#EF4444] transition-colors cursor-pointer"
+                                title="حذف"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </div>
                           </td>
                         </tr>
                       );
@@ -1191,39 +1219,87 @@ export default function Invoices() {
                 </tbody>
               </table>
             </div>
+
+            {filteredInvoices.length > visibleCount && (
+              <div className="p-4 border-t border-[#E1EAF8] dark:border-[#25203B] bg-[#F5F8FF]/60 dark:bg-[#181429]/60 flex flex-wrap items-center justify-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => setVisibleCount(prev => prev + 50)}
+                  className="px-5 py-2.5 bg-[#5496FA] hover:bg-[#3B82F6] text-white rounded-xl text-xs sm:text-sm font-bold cursor-pointer transition-colors shadow-xs whitespace-nowrap"
+                >
+                  عرض المزيد ({Math.min(50, filteredInvoices.length - visibleCount)} فاتورة إضافية)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setVisibleCount(filteredInvoices.length)}
+                  className="px-4 py-2.5 bg-white dark:bg-[#110E1E] border border-[#D4E1F5] dark:border-[#2E284A] text-[#0A041A] dark:text-[#F4F7FF] hover:bg-[#EEF4FE] dark:hover:bg-[#25203B] rounded-xl text-xs sm:text-sm font-bold cursor-pointer transition-colors whitespace-nowrap"
+                >
+                  عرض الكل ({filteredInvoices.length})
+                </button>
+              </div>
+            )}
           </div>
         )}
 
         {/* Delete Confirmation Modal */}
-        <ConfirmDeleteModal
-          isOpen={!!invoiceToDelete}
-          onClose={() => !isDeleting && setInvoiceToDelete(null)}
-          onConfirm={confirmDelete}
-          isDeleting={isDeleting}
-          title={targetInvoiceToDelete?.isQuote ? "تأكيد حذف عرض السعر" : "تأكيد حذف الفاتورة"}
-          message={
-            targetInvoiceToDelete?.isQuote
-              ? "هل أنت متأكد من رغبتك في حذف عرض السعر هذا نهائياً؟"
-              : "هل أنت متأكد من رغبتك في حذف هذه الفاتورة نهائياً من النظام؟"
-          }
-          itemName={targetInvoiceToDelete ? `رقم: ${targetInvoiceToDelete.invoiceNumber}` : undefined}
-          itemDetails={
-            targetInvoiceToDelete ? (
-              <div className="grid grid-cols-2 gap-2 mt-1 text-xs tabular-nums">
-                <div>النوع: {targetInvoiceToDelete.isQuote ? 'عرض سعر' : 'فاتورة بيع'}</div>
-                <div>الإجمالي: {targetInvoiceToDelete.total.toLocaleString()} ج.م</div>
-                <div>المدفوع: {targetInvoiceToDelete.paid.toLocaleString()} ج.م</div>
-                <div>عدد الأصناف: {targetInvoiceToDelete.items?.length || 0}</div>
-              </div>
-            ) : undefined
-          }
-          warningNote={
-            targetInvoiceToDelete?.isQuote
-              ? "تنبيه: سيتم مسح عرض السعر نهائياً من قائمة الفواتير والعروض."
-              : "تنبيه: سيتم مسح الفاتورة نهائياً، واسترجاع كميات الأصناف المباعة إلى رصيد المخزن تلقائياً، وتحديث كشف حساب العميل."
-          }
-          confirmText={targetInvoiceToDelete?.isQuote ? "نعم، حذف عرض السعر" : "نعم، حذف الفاتورة"}
-        />
+        {(() => {
+          const isTargetPaymentVoucher =
+            !!targetInvoiceToDelete &&
+            !targetInvoiceToDelete.isQuote &&
+            targetInvoiceToDelete.items.length === 0 &&
+            targetInvoiceToDelete.total === 0;
+          return (
+            <ConfirmDeleteModal
+              isOpen={!!invoiceToDelete}
+              onClose={() => !isDeleting && setInvoiceToDelete(null)}
+              onConfirm={confirmDelete}
+              isDeleting={isDeleting}
+              title={
+                targetInvoiceToDelete?.isQuote
+                  ? "تأكيد حذف عرض السعر"
+                  : isTargetPaymentVoucher
+                  ? "تأكيد حذف سند القبض"
+                  : "تأكيد حذف الفاتورة"
+              }
+              message={
+                targetInvoiceToDelete?.isQuote
+                  ? "هل أنت متأكد من رغبتك في حذف عرض السعر هذا نهائياً؟"
+                  : isTargetPaymentVoucher
+                  ? "هل أنت متأكد من رغبتك في حذف سند القبض هذا نهائياً من النظام؟"
+                  : "هل أنت متأكد من رغبتك في حذف هذه الفاتورة نهائياً من النظام؟"
+              }
+              itemName={targetInvoiceToDelete ? `رقم: #${targetInvoiceToDelete.invoiceNumber}` : undefined}
+              itemDetails={
+                targetInvoiceToDelete ? (
+                  <div className="grid grid-cols-2 gap-2 mt-1 text-xs tabular-nums">
+                    <div>النوع: {targetInvoiceToDelete.isQuote ? 'عرض سعر' : isTargetPaymentVoucher ? 'سند قبض نقدية' : 'فاتورة بيع'}</div>
+                    {!isTargetPaymentVoucher && (
+                      <div>الإجمالي: {targetInvoiceToDelete.total.toLocaleString()} ج.م</div>
+                    )}
+                    <div>{isTargetPaymentVoucher ? 'المبلغ المحصل' : 'المدفوع'}: {targetInvoiceToDelete.paid.toLocaleString()} ج.م</div>
+                    {!isTargetPaymentVoucher && (
+                      <div>عدد الأصناف: {targetInvoiceToDelete.items?.length || 0}</div>
+                    )}
+                  </div>
+                ) : undefined
+              }
+              warningNote={
+                targetInvoiceToDelete?.isQuote
+                  ? "تنبيه: سيتم مسح عرض السعر نهائياً من قائمة الفواتير والعروض."
+                  : isTargetPaymentVoucher
+                  ? "تنبيه: سيتم مسح سند القبض وإعادة المبلغ تلقائياً إلى مديونية العميل."
+                  : "تنبيه: سيتم مسح الفاتورة نهائياً، واسترجاع كميات الأصناف المباعة إلى رصيد المخزن تلقائياً، وتحديث كشف حساب العميل."
+              }
+              confirmText={
+                targetInvoiceToDelete?.isQuote
+                  ? "نعم، حذف عرض السعر"
+                  : isTargetPaymentVoucher
+                  ? "نعم، حذف سند القبض"
+                  : "نعم، حذف الفاتورة"
+              }
+            />
+          );
+        })()}
 
       </div>
     </>
