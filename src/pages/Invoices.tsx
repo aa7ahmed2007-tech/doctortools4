@@ -44,6 +44,7 @@ export default function Invoices() {
   const [isGeneratingImage, setIsGeneratingImage] = useState(false);
   const [sharingInvoiceId, setSharingInvoiceId] = useState<string | null>(null);
   const [isSharingImage, setIsSharingImage] = useState(false);
+  const [isSubmittingInvoice, setIsSubmittingInvoice] = useState(false);
   const [downloadPreviewUrl, setDownloadPreviewUrl] = useState<string | null>(null);
   const [downloadPreviewFilename, setDownloadPreviewFilename] = useState<string>('');
   
@@ -90,7 +91,10 @@ export default function Invoices() {
       const prefix = isVoucher ? 'سند_قبض_' : printingInvoice.isQuote ? 'quote_' : 'invoice_';
       const filename = `${prefix}${printingInvoice.invoiceNumber}.png`;
       
-      setDownloadPreviewUrl(blobUrl);
+      setDownloadPreviewUrl(prev => {
+        if (prev) URL.revokeObjectURL(prev);
+        return blobUrl;
+      });
       setDownloadPreviewFilename(filename);
 
       const link = document.createElement('a');
@@ -146,7 +150,8 @@ export default function Invoices() {
     try {
       setIsSharingImage(true);
       const element = (printRef.current.firstElementChild || printRef.current) as HTMLElement;
-      const prefix = printingInvoice.isQuote ? 'quote_' : 'invoice_';
+      const isVoucher = !printingInvoice.isQuote && printingInvoice.items.length === 0 && printingInvoice.total === 0;
+      const prefix = isVoucher ? 'سند_قبض_' : printingInvoice.isQuote ? 'quote_' : 'invoice_';
       await generateInvoicePdf(element, `${prefix}${printingInvoice.invoiceNumber}.pdf`);
       setIsSharingImage(false);
     } catch (err) {
@@ -196,10 +201,14 @@ export default function Invoices() {
 
       const blob = await canvasToBlobAsync(canvas, 'image/png');
       const blobUrl = URL.createObjectURL(blob);
-      const prefix = inv.isQuote ? 'quote_' : 'invoice_';
+      const isVoucher = !inv.isQuote && inv.items.length === 0 && inv.total === 0;
+      const prefix = isVoucher ? 'سند_قبض_' : inv.isQuote ? 'quote_' : 'invoice_';
       const filename = `${prefix}${inv.invoiceNumber}.png`;
 
-      setDownloadPreviewUrl(blobUrl);
+      setDownloadPreviewUrl(prev => {
+        if (prev) URL.revokeObjectURL(prev);
+        return blobUrl;
+      });
       setDownloadPreviewFilename(filename);
 
       const link = document.createElement('a');
@@ -236,7 +245,8 @@ export default function Invoices() {
       }
 
       const printTarget = (element.firstElementChild || element) as HTMLElement;
-      const prefix = inv.isQuote ? 'quote_' : 'invoice_';
+      const isVoucher = !inv.isQuote && inv.items.length === 0 && inv.total === 0;
+      const prefix = isVoucher ? 'سند_قبض_' : inv.isQuote ? 'quote_' : 'invoice_';
       await generateInvoicePdf(printTarget, `${prefix}${inv.invoiceNumber}.pdf`);
 
       setIsSharingImage(false);
@@ -361,12 +371,21 @@ export default function Invoices() {
     }
   }, [printingInvoiceId, isPrintDirect]);
 
+  useEffect(() => {
+    setDownloadPreviewUrl(prev => {
+      if (prev) URL.revokeObjectURL(prev);
+      return null;
+    });
+    setDownloadPreviewFilename('');
+  }, [printingInvoiceId]);
+
   const handleEditClick = (invoiceId: string) => {
     const inv = invoices.find(i => i.id === invoiceId);
     if (!inv) return;
     
     setEditingInvoiceId(invoiceId);
     setIsQuote(inv.isQuote || false);
+    setIsCustomCustomer(false);
     setInvoiceDate(toDateTimeLocalValue(inv.date));
     if (inv.isQuote && inv.customCustomerName) {
       setSelectedCustomerId('');
@@ -437,71 +456,81 @@ export default function Invoices() {
 
   const handleCreateOrUpdateInvoice = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmittingInvoice) return;
     
     if (invoiceItems.length === 0) {
       alert('الفاتورة فارغة. يرجى إضافة عناصر.');
       return;
     }
-    
-    let targetCustomerId = selectedCustomerId;
-    let customCustomerName = '';
 
-    if (isQuote) {
-      customCustomerName = customerNameInput.trim() || 'عميل نقدي/عرض سعر';
-      targetCustomerId = '';
-    } else {
-      // Auto-create customer if name entered but no selected id
-      const finalCustName = customerNameInput.trim() || 'عميل نقدي';
-      
-      if (!targetCustomerId) {
-        // Find if a customer with this name already exists
-        const existingCId = customers.find(c => c.name.trim().toLowerCase() === finalCustName.toLowerCase());
-        if (existingCId) {
-          targetCustomerId = existingCId.id;
-        } else {
-          // Create the customer automatically via AppDataContext!
-          try {
-            const newCustId = await addCustomer({
-              name: finalCustName,
-              phone: customerPhoneInput.trim(),
-              balance: 0,
-              date: fromDateTimeLocalValue(invoiceDate)
-            });
-            targetCustomerId = newCustId;
-          } catch (custErr) {
-            console.warn('Auto customer creation completed locally:', custErr);
-            targetCustomerId = `cust_${Date.now()}`;
+    const activeInvoice = editingInvoiceId ? invoices.find(i => i.id === editingInvoiceId) : null;
+
+    if (!isQuote) {
+      const requestedQtyMap = new Map<string, number>();
+      invoiceItems.forEach(vItem => {
+        requestedQtyMap.set(vItem.inventoryId, (requestedQtyMap.get(vItem.inventoryId) || 0) + vItem.qty);
+      });
+
+      const oldQtyMap = new Map<string, number>();
+      if (activeInvoice && !activeInvoice.isQuote) {
+        activeInvoice.items.forEach(oldItem => {
+          oldQtyMap.set(oldItem.itemId, (oldQtyMap.get(oldItem.itemId) || 0) + oldItem.quantity);
+        });
+      }
+
+      for (const [inventoryId, requestedQty] of requestedQtyMap.entries()) {
+        const invItem = getInventoryItem(inventoryId);
+        const oldQty = oldQtyMap.get(inventoryId) || 0;
+        const available = invItem ? invItem.quantity + oldQty : 0;
+
+        if (!invItem || available < requestedQty) {
+          alert(`عذراً، الكمية المتوفرة من ${invItem?.name || ''} غير كافية (المتاح: ${available})`);
+          return;
+        }
+      }
+    }
+
+    setIsSubmittingInvoice(true);
+    try {
+      let targetCustomerId = selectedCustomerId;
+      let customCustomerName = '';
+
+      if (isQuote) {
+        customCustomerName = customerNameInput.trim() || 'عميل نقدي/عرض سعر';
+        targetCustomerId = '';
+      } else {
+        // Auto-create customer if name entered but no selected id
+        const finalCustName = customerNameInput.trim() || 'عميل نقدي';
+        
+        if (!targetCustomerId) {
+          // Find if a customer with this name already exists
+          const existingCId = customers.find(c => c.name.trim().toLowerCase() === finalCustName.toLowerCase());
+          if (existingCId) {
+            targetCustomerId = existingCId.id;
+          } else {
+            // Create the customer automatically via AppDataContext!
+            try {
+              const newCustId = await addCustomer({
+                name: finalCustName,
+                phone: customerPhoneInput.trim(),
+                balance: 0,
+                date: fromDateTimeLocalValue(invoiceDate)
+              });
+              targetCustomerId = newCustId;
+            } catch (custErr) {
+              console.warn('Auto customer creation completed locally:', custErr);
+              targetCustomerId = `cust_${Date.now()}`;
+            }
           }
         }
       }
-    }
 
-    const activeInvoice = editingInvoiceId ? invoices.find(i => i.id === editingInvoiceId) : null;
-    let hasStockIssues = false;
-    
-    if (!isQuote) {
-      for (const vItem of invoiceItems) {
-        const invItem = getInventoryItem(vItem.inventoryId);
-        const oldQty = activeInvoice ? (activeInvoice.items.find(i => i.itemId === vItem.inventoryId)?.quantity || 0) : 0;
-        const available = invItem ? invItem.quantity + oldQty : 0;
+      const mappedItems = invoiceItems.map(item => ({
+        itemId: item.inventoryId,
+        quantity: item.qty,
+        price: item.price
+      }));
 
-        if (!invItem || available < vItem.qty) {
-          hasStockIssues = true;
-          alert(`عذراً، الكمية المتوفرة من ${invItem?.name || ''} غير كافية (المتاح: ${available})`);
-          break;
-        }
-      }
-    }
-
-    if (hasStockIssues) return;
-
-    const mappedItems = invoiceItems.map(item => ({
-      itemId: item.inventoryId,
-      quantity: item.qty,
-      price: item.price
-    }));
-
-    try {
       const isEdit = !!(editingInvoiceId && activeInvoice);
       const chosenIsoDate = fromDateTimeLocalValue(invoiceDate);
       const invoicePayload: any = {
@@ -530,6 +559,8 @@ export default function Invoices() {
       setViewMode('list');
     } catch (err: any) {
       alert(err?.message || 'حدث خطأ غير متوقع أثناء معالجة الفاتورة.');
+    } finally {
+      setIsSubmittingInvoice(false);
     }
   };
 
@@ -765,7 +796,7 @@ export default function Invoices() {
                        <span className="font-bold text-[#47516B] dark:text-[#A1ABCA] text-sm shrink-0">تطبيق خصم:</span>
                        <div className="flex w-full max-w-[190px]">
                          <input 
-                           type="number" min="0" value={discountValue} onChange={e => setDiscountValue(Number(e.target.value))}
+                           type="number" min="0" step="any" value={discountValue} onChange={e => setDiscountValue(Number(e.target.value))}
                            className="w-full min-w-0 border border-l-0 border-[#D4E1F5] dark:border-[#2E284A] bg-white dark:bg-[#181429] text-[#0A041A] dark:text-[#F4F7FF] rounded-r-xl px-3 py-1.5 text-sm font-bold focus:outline-none focus:border-[#5496FA] tabular-nums"
                          />
                          <select 
@@ -811,7 +842,7 @@ export default function Invoices() {
                         <div className="mt-2">
                           <label className="text-xs font-bold text-[#47516B] dark:text-[#A1ABCA] block mb-1.5">المبلغ المدفوع (المحصل الآن)</label>
                           <input 
-                             type="number" min="0" max={finalTotal} required
+                             type="number" min="0" step="any" max={finalTotal} required
                              value={paidAmount} onChange={e => setPaidAmount(Number(e.target.value))}
                              className="w-full border border-[#D4E1F5] dark:border-[#2E284A] bg-white dark:bg-[#181429] text-[#0A041A] dark:text-[#F4F7FF] rounded-xl px-3.5 py-2.5 text-sm font-bold focus:ring-2 focus:ring-[#5496FA]/25 focus:border-[#5496FA] focus:outline-none tabular-nums"
                            />
@@ -825,9 +856,9 @@ export default function Invoices() {
                   )}
 
                   <div className="pt-3">
-                     <button type="submit" className={`w-full py-3.5 sm:py-4 rounded-xl font-extrabold flex items-center justify-center gap-2 transition-all cursor-pointer border-none shadow-sm ${isQuote ? 'bg-[#FAB55A] hover:bg-[#F2A541] text-[#0A041A]' : 'bg-[#5496FA] hover:bg-[#3B82F6] text-white shadow-[#5496FA]/25'}`}>
+                     <button type="submit" disabled={isSubmittingInvoice} className={`w-full py-3.5 sm:py-4 rounded-xl font-extrabold flex items-center justify-center gap-2 transition-all cursor-pointer border-none shadow-sm disabled:opacity-65 disabled:cursor-wait ${isQuote ? 'bg-[#FAB55A] hover:bg-[#F2A541] text-[#0A041A]' : 'bg-[#5496FA] hover:bg-[#3B82F6] text-white shadow-[#5496FA]/25'}`}>
                        <Save className="w-5 h-5" />
-                       {isQuote ? (editingInvoiceId ? 'حفظ عرض السعر المعدّل' : 'إصدار عرض السعر وتأكيد') : (editingInvoiceId ? 'حفظ التعديلات' : 'إصدار الفاتورة وتأكيد')}
+                       {isSubmittingInvoice ? 'جاري الحفظ...' : (isQuote ? (editingInvoiceId ? 'حفظ عرض السعر المعدّل' : 'إصدار عرض السعر وتأكيد') : (editingInvoiceId ? 'حفظ التعديلات' : 'إصدار الفاتورة وتأكيد'))}
                      </button>
                   </div>
                </div>
@@ -943,7 +974,7 @@ export default function Invoices() {
                                 {showDetailsAndPrices && (
                                   <td className="py-3 px-2 sm:px-4">
                                     <input 
-                                      type="number" min="0" required
+                                      type="number" min="0" step="any" required
                                       value={item.price}
                                       onChange={e => {
                                         const val = Number(e.target.value);

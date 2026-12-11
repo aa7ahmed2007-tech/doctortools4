@@ -24,7 +24,13 @@ export default function InvoicePrint({ invoice, customer, inventory, profile, al
 
   // Accurate historical customer balance calculation for this specific payment voucher
   const paymentBalanceDetails = useMemo(() => {
-    const paidAmount = Math.max(0, Number(invoice.paid) || 0);
+    const roundMoney = (n: number) => {
+      if (!Number.isFinite(n)) return 0;
+      const r = Math.round((n + Number.EPSILON) * 100) / 100;
+      return Object.is(r, -0) ? 0 : r;
+    };
+
+    const paidAmount = roundMoney(Math.max(0, Number(invoice.paid) || 0));
     if (!customer) {
       return {
         previousBalance: paidAmount,
@@ -43,19 +49,21 @@ export default function InvoicePrint({ invoice, customer, inventory, profile, al
       });
 
     if (customerTxs.length === 0) {
-      const rem = Number(customer.balance) || 0;
+      const rem = roundMoney(Number(customer.balance) || 0);
       return {
-        previousBalance: rem + paidAmount,
+        previousBalance: roundMoney(rem + paidAmount),
         paidAmount,
         remainingBalance: rem,
       };
     }
 
-    const totalNetChange = customerTxs.reduce(
-      (acc, inv) => acc + ((Number(inv.total) || 0) - (Number(inv.paid) || 0)),
-      0
+    const totalNetChange = roundMoney(
+      customerTxs.reduce(
+        (acc, inv) => acc + ((Number(inv.total) || 0) - (Number(inv.paid) || 0)),
+        0
+      )
     );
-    const initialBalance = (Number(customer.balance) || 0) - totalNetChange;
+    const initialBalance = roundMoney((Number(customer.balance) || 0) - totalNetChange);
 
     let runningBalance = initialBalance;
     let foundVoucher = false;
@@ -64,17 +72,17 @@ export default function InvoicePrint({ invoice, customer, inventory, profile, al
 
     for (const tx of customerTxs) {
       if (tx.id === invoice.id) {
-        prevBal = runningBalance;
-        afterBal = runningBalance + ((Number(tx.total) || 0) - (Number(tx.paid) || 0));
+        prevBal = roundMoney(runningBalance);
+        afterBal = roundMoney(runningBalance + ((Number(tx.total) || 0) - (Number(tx.paid) || 0)));
         foundVoucher = true;
         break;
       }
-      runningBalance += (Number(tx.total) || 0) - (Number(tx.paid) || 0);
+      runningBalance = roundMoney(runningBalance + ((Number(tx.total) || 0) - (Number(tx.paid) || 0)));
     }
 
     if (!foundVoucher) {
-      afterBal = Number(customer.balance) || 0;
-      prevBal = afterBal + paidAmount;
+      afterBal = roundMoney(Number(customer.balance) || 0);
+      prevBal = roundMoney(afterBal + paidAmount);
     }
 
     return {

@@ -562,6 +562,7 @@ export default function Inventory() {
                     <input 
                       type="number" 
                       min="0" 
+                      step="any"
                       placeholder="0"
                       value={formData.purchasePrice} 
                       onChange={e => setFormData({...formData, purchasePrice: e.target.value === '' ? '' : Number(e.target.value)})} 
@@ -576,6 +577,7 @@ export default function Inventory() {
                     <input 
                       type="number" 
                       min="0" 
+                      step="any"
                       placeholder="0"
                       value={formData.sellPrice} 
                       onChange={e => setFormData({...formData, sellPrice: e.target.value === '' ? '' : Number(e.target.value)})} 

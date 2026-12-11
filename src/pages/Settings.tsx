@@ -25,6 +25,7 @@ import {
   KeyRound,
   Users,
   Copy,
+  Clock,
 } from 'lucide-react';
 import { parseAndValidateBackup, type FullSystemBackup } from '@/src/utils/backup';
 import ConfirmDeleteModal from '@/src/components/ConfirmDeleteModal';
@@ -51,6 +52,9 @@ export default function Settings({ initialTab = 'profile' }: { initialTab?: Sett
     updateStoreAccessCode,
     removeStoreMember,
     updateBusinessProfile,
+    autoBackupEnabled,
+    setAutoBackupEnabled,
+    lastAutoBackupAt,
     exportFullBackup,
     restoreFullBackup,
     resetAllSystemData,
@@ -455,6 +459,61 @@ export default function Settings({ initialTab = 'profile' }: { initialTab?: Sett
                   )}
                 </div>
               )}
+
+              {/* Auto Backup Every 12 Hours Card */}
+              <div className="bg-[#EEF4FE]/70 dark:bg-[#181429] border border-[#5496FA]/35 rounded-2xl p-5 space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div className="space-y-1">
+                    <h4 className="font-bold text-base text-[#0A041A] dark:text-[#F4F7FF] flex items-center gap-2">
+                      <Clock className="w-5 h-5 text-[#2E74E8] dark:text-[#5496FA]" />
+                      <span>النسخ الاحتياطي التلقائي كل 12 ساعة</span>
+                    </h4>
+                    <p className="text-xs text-[#47516B] dark:text-[#A1ABCA] leading-relaxed">
+                      يقوم النظام تلقائياً بتحميل ملف نسخة احتياطية كاملة (<span dir="ltr">.json</span>) على جهازك كل 12 ساعة بدون تدخل منك، وفور فتح السيستم إذا مرت 12 ساعة على آخر نسخة.
+                    </p>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setAutoBackupEnabled(!autoBackupEnabled)}
+                    dir="ltr"
+                    role="switch"
+                    aria-checked={autoBackupEnabled}
+                    aria-label="تفعيل النسخ الاحتياطي التلقائي كل 12 ساعة"
+                    className={`relative inline-flex h-8 w-15 shrink-0 cursor-pointer rounded-full p-1 transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-[#5496FA] focus:ring-offset-2 border-none ${
+                      autoBackupEnabled ? 'bg-[#0F9D6E]' : 'bg-[#CBD5E1] dark:bg-[#2E284A]'
+                    }`}
+                  >
+                    <span
+                      className={`pointer-events-none inline-block h-6 w-6 transform rounded-full bg-white shadow-md transition-transform duration-200 ease-in-out ${
+                        autoBackupEnabled ? 'translate-x-7' : 'translate-x-0'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-3 pt-2 border-t border-[#D4E1F5] dark:border-[#2E284A] text-xs font-bold tabular-nums">
+                  <span className={`px-2.5 py-1 rounded-lg ${autoBackupEnabled ? 'bg-[#0F9D6E]/15 text-[#0F9D6E] dark:text-emerald-400' : 'bg-[#E1EAF8] dark:bg-[#110E1E] text-[#47516B] dark:text-[#A1ABCA]'}`}>
+                    {autoBackupEnabled ? 'مفعّل (كل 12 ساعة)' : 'متوقف مؤقتاً'}
+                  </span>
+                  {lastAutoBackupAt && (
+                    <span className="text-[#47516B] dark:text-[#A1ABCA]">
+                      آخر نسخة تلقائية:{' '}
+                      <span dir="ltr" className="text-[#0A041A] dark:text-[#F4F7FF]">
+                        {new Date(lastAutoBackupAt).toLocaleString('ar-EG', { dateStyle: 'short', timeStyle: 'short' })}
+                      </span>
+                    </span>
+                  )}
+                  {autoBackupEnabled && lastAutoBackupAt && (
+                    <span className="text-[#47516B] dark:text-[#A1ABCA]">
+                      النسخة القادمة:{' '}
+                      <span dir="ltr" className="text-[#2E74E8] dark:text-[#5496FA]">
+                        {new Date(new Date(lastAutoBackupAt).getTime() + 12 * 60 * 60 * 1000).toLocaleString('ar-EG', { dateStyle: 'short', timeStyle: 'short' })}
+                      </span>
+                    </span>
+                  )}
+                </div>
+              </div>
 
               {/* Section 1: Export Full Backup */}
               <div className="bg-[#F5F8FF] dark:bg-[#181429] border border-[#E1EAF8] dark:border-[#25203B] rounded-2xl p-5 space-y-4">

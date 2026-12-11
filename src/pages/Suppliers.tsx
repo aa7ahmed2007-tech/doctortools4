@@ -5,7 +5,13 @@ import ProductSearchSelect from '../components/ProductSearchSelect';
 import { captureElementToCanvas } from '../utils/canvasCapture';
 import ConfirmDeleteModal from '../components/ConfirmDeleteModal';
 import DateTimeField from '../components/DateTimeField';
-import { toDateTimeLocalValue, fromDateTimeLocalValue, formatArabicDateTime, getRecordTimestamp } from '../utils/dateTime';
+import { toDateTimeLocalValue, fromDateTimeLocalValue, formatArabicDateTime, getRecordTimestamp, parseFlexibleTimestamp } from '../utils/dateTime';
+import { formatWhatsAppPhone } from '../utils/whatsapp';
+
+const roundMoney = (val: number): number => {
+  const rounded = Math.round((Number(val) || 0) * 100) / 100;
+  return Object.is(rounded, -0) ? 0 : rounded;
+};
 
 export default function Suppliers() {
   const { suppliers, purchases, inventory, addSupplier, updateSupplier, deleteSupplier, createPurchase, recordSupplierPayment, businessProfile, addInventoryItem } = useAppData();
@@ -15,16 +21,26 @@ export default function Suppliers() {
   const [editingSupplier, setEditingSupplier] = useState<Supplier | null>(null);
   const [isPurchaseModalOpen, setIsPurchaseModalOpen] = useState(false);
   
-  const [paymentSupplier, setPaymentSupplier] = useState<Supplier | null>(null);
+  const [paymentSupplierState, setPaymentSupplier] = useState<Supplier | null>(null);
+  const paymentSupplier = useMemo(
+    () => (paymentSupplierState ? suppliers.find(s => s.id === paymentSupplierState.id) ?? paymentSupplierState : null),
+    [suppliers, paymentSupplierState]
+  );
   const [paymentAmount, setPaymentAmount] = useState<number | ''>('');
   const [paymentDate, setPaymentDate] = useState<string>(() => toDateTimeLocalValue());
+  const [isSubmittingPayment, setIsSubmittingPayment] = useState(false);
 
   const [selectedSupplierId, setSelectedSupplierId] = useState<string>('');
   const [purchaseDate, setPurchaseDate] = useState<string>(() => toDateTimeLocalValue());
   const [purchaseItems, setPurchaseItems] = useState<{inventoryId: string; isNew: boolean; newName: string; newSellPrice: number; qty: number; cost: number;}[]>([{ inventoryId: '', isNew: false, newName: '', newSellPrice: 0, qty: 1, cost: 0 }]);
   const [paidAmount, setPaidAmount] = useState(0);
+  const [isSubmittingPurchase, setIsSubmittingPurchase] = useState(false);
 
-  const [selectedSupplierHistory, setSelectedSupplierHistory] = useState<Supplier | null>(null);
+  const [selectedSupplierHistoryState, setSelectedSupplierHistory] = useState<Supplier | null>(null);
+  const selectedSupplierHistory = useMemo(
+    () => (selectedSupplierHistoryState ? suppliers.find(s => s.id === selectedSupplierHistoryState.id) ?? selectedSupplierHistoryState : null),
+    [suppliers, selectedSupplierHistoryState]
+  );
   const [isGeneratingImage, setIsGeneratingImage] = useState(false);
   const [printingPurchase, setPrintingPurchase] = useState<any>(null);
 
@@ -44,33 +60,21 @@ export default function Suppliers() {
   const ledgerEntries = useMemo(() => {
     if (!selectedSupplierHistory) return [];
 
-    const transactions = [...getSupplierPurchases(selectedSupplierHistory.id)].sort(
-      (a, b) => new Date(a.date).getTime() - new Date(b.date).getTime()
-    );
+    const transactions = [...getSupplierPurchases(selectedSupplierHistory.id)].sort((a, b) => {
+      const diff = parseFlexibleTimestamp(a.date) - parseFlexibleTimestamp(b.date);
+      if (diff !== 0) return diff;
+      return parseFlexibleTimestamp(a.createdAt) - parseFlexibleTimestamp(b.createdAt);
+    });
 
-    let netChange = transactions.reduce((acc, inv) => acc + (inv.total - inv.paid), 0);
-    const initialBalance = selectedSupplierHistory.balance - netChange;
+    const netChange = roundMoney(
+      transactions.reduce((acc, inv) => acc + ((inv.total || 0) - (inv.paid || 0)), 0)
+    );
+    const initialBalance = roundMoney((selectedSupplierHistory.balance || 0) - netChange);
 
     let currentBalance = initialBalance;
     const entries = [];
 
-    // Formatter helper for supplier registration/creation date
-    const getFormattedDate = (dateVal: any) => {
-      if (!dateVal) return '-';
-      try {
-        if (typeof dateVal === 'object' && dateVal.seconds) {
-          return new Date(dateVal.seconds * 1000).toLocaleDateString('ar-EG');
-        }
-        if (typeof dateVal.toDate === 'function') {
-          return dateVal.toDate().toLocaleDateString('ar-EG');
-        }
-        return new Date(dateVal).toLocaleDateString('ar-EG');
-      } catch (e) {
-        return '-';
-      }
-    };
-
-    if (initialBalance !== 0 || transactions.length === 0) {
+    if (Math.abs(initialBalance) > 0.005 || transactions.length === 0) {
       entries.push({
         id: 'initial',
         date: formatArabicDateTime(selectedSupplierHistory.date || selectedSupplierHistory.createdAt),
@@ -84,10 +88,10 @@ export default function Suppliers() {
 
     transactions.forEach(inv => {
       const isPayment = inv.items.length === 0;
-      const debit = inv.paid; // دفعات سددناها للمورد
-      const credit = inv.total; // بضاعة وردها لنا المورد
+      const debit = roundMoney(inv.paid || 0); // دفعات سددناها للمورد
+      const credit = roundMoney(inv.total || 0); // بضاعة وردها لنا المورد
       
-      currentBalance += (credit - debit);
+      currentBalance = roundMoney(currentBalance + (credit - debit));
 
       let purchaseDetails = '';
       if (!isPayment && inv.items.length > 0) {
@@ -172,12 +176,7 @@ export default function Suppliers() {
           const file = new File([blob], `statement_${selectedSupplierHistory.name}.png`, { type: 'image/png' });
           const textMsg = `مرحباً بك،\nمرفق كشف حساب تفصيلي خاص بك.`;
           
-          let phone = selectedSupplierHistory.phone;
-          if (phone.startsWith('0')) {
-              phone = '2' + phone.substring(1);
-          } else if (!phone.startsWith('2')) {
-              phone = '2' + phone;
-          }
+          const phone = formatWhatsAppPhone(selectedSupplierHistory.phone);
 
           // 1. Try Native Mobile/Desktop Share First
           if (navigator.share && navigator.canShare && navigator.canShare({ files: [file] })) {
@@ -298,13 +297,23 @@ export default function Suppliers() {
     }
   };
 
-  const handlePaymentSupplier = (e: React.FormEvent) => {
+  const handlePaymentSupplier = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (paymentSupplier && paymentAmount) {
-      recordSupplierPayment(paymentSupplier.id, Number(paymentAmount), fromDateTimeLocalValue(paymentDate));
+    if (isSubmittingPayment) return;
+    const numericAmount = Number(paymentAmount);
+    if (!paymentSupplier || !Number.isFinite(numericAmount) || numericAmount <= 0) return;
+
+    setIsSubmittingPayment(true);
+    try {
+      await recordSupplierPayment(paymentSupplier.id, numericAmount, fromDateTimeLocalValue(paymentDate));
       setPaymentSupplier(null);
       setPaymentAmount('');
       setPaymentDate(toDateTimeLocalValue());
+    } catch (err: any) {
+      console.error(err);
+      alert('حدث خطأ أثناء تسجيل السداد للمورد: ' + (err?.message || String(err)));
+    } finally {
+      setIsSubmittingPayment(false);
     }
   };
 
@@ -395,7 +404,7 @@ export default function Suppliers() {
         
         try {
           const textMsg = `مرفق تفاصيل فاتورة المشتريات رقم ${printingPurchase.id.slice(-6)}.`;
-          const waUrl = `https://wa.me/20${s.phone.replace(/^0+/, '')}?text=${encodeURIComponent(textMsg)}`;
+          const waUrl = `https://wa.me/${formatWhatsAppPhone(s.phone)}?text=${encodeURIComponent(textMsg)}`;
           
           let copied = false;
           if (navigator.clipboard && window.ClipboardItem) {
@@ -449,6 +458,7 @@ export default function Suppliers() {
 
   const handleCreatePurchase = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmittingPurchase) return;
     
     // Validate
     const validItems = purchaseItems.filter(i => 
@@ -458,46 +468,54 @@ export default function Suppliers() {
 
     if (!selectedSupplierId || validItems.length === 0) return;
 
-    let total = 0;
-    const finalItems = [];
-    const chosenIsoDate = fromDateTimeLocalValue(purchaseDate);
+    setIsSubmittingPurchase(true);
+    try {
+      let total = 0;
+      const finalItems = [];
+      const chosenIsoDate = fromDateTimeLocalValue(purchaseDate);
 
-    for (const item of validItems) {
-      const lineCost = item.qty * item.cost;
-      total += lineCost;
-      
-      let finalItemId = item.inventoryId;
-      if (item.isNew) {
-        finalItemId = await addInventoryItem({
-          code: `NEW-${Math.floor(Math.random() * 10000)}`,
-          name: item.newName,
-          brand: '',
-          compatibleCars: '',
-          category: 'عام',
-          storageLocation: '',
-          quantity: 0,
-          purchasePrice: item.cost,
-          sellPrice: item.newSellPrice,
-          date: chosenIsoDate
-        });
+      for (const item of validItems) {
+        const lineCost = roundMoney(item.qty * item.cost);
+        total = roundMoney(total + lineCost);
+        
+        let finalItemId = item.inventoryId;
+        if (item.isNew) {
+          finalItemId = await addInventoryItem({
+            code: `NEW-${Math.floor(Math.random() * 10000)}`,
+            name: item.newName,
+            brand: '',
+            compatibleCars: '',
+            category: 'عام',
+            storageLocation: '',
+            quantity: 0,
+            purchasePrice: item.cost,
+            sellPrice: item.newSellPrice,
+            date: chosenIsoDate
+          });
+        }
+        
+        finalItems.push({ itemId: finalItemId, quantity: item.qty, price: item.cost });
       }
-      
-      finalItems.push({ itemId: finalItemId, quantity: item.qty, price: item.cost });
+
+      await createPurchase({
+        date: chosenIsoDate,
+        supplierId: selectedSupplierId,
+        items: finalItems,
+        total,
+        paid: paidAmount
+      });
+
+      setIsPurchaseModalOpen(false);
+      setPurchaseItems([{ inventoryId: '', isNew: false, newName: '', newSellPrice: 0, qty: 1, cost: 0 }]);
+      setSelectedSupplierId('');
+      setPurchaseDate(toDateTimeLocalValue());
+      setPaidAmount(0);
+    } catch (err: any) {
+      console.error(err);
+      alert('حدث خطأ أثناء تسجيل عملية الشراء: ' + (err?.message || String(err)));
+    } finally {
+      setIsSubmittingPurchase(false);
     }
-
-    await createPurchase({
-      date: chosenIsoDate,
-      supplierId: selectedSupplierId,
-      items: finalItems,
-      total,
-      paid: paidAmount
-    });
-
-    setIsPurchaseModalOpen(false);
-    setPurchaseItems([{ inventoryId: '', isNew: false, newName: '', newSellPrice: 0, qty: 1, cost: 0 }]);
-    setSelectedSupplierId('');
-    setPurchaseDate(toDateTimeLocalValue());
-    setPaidAmount(0);
   };
 
   return (
@@ -610,7 +628,7 @@ export default function Suppliers() {
 
                     {supplier.phone && (
                       <a
-                        href={`https://wa.me/2${supplier.phone.startsWith('0') ? supplier.phone.substring(1) : supplier.phone}`}
+                        href={`https://wa.me/${formatWhatsAppPhone(supplier.phone)}`}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="p-1.5 bg-emerald-500/10 border border-emerald-500/20 text-emerald-700 dark:text-emerald-400 rounded-lg hover:bg-emerald-500/20 transition-colors cursor-pointer flex items-center justify-center"
@@ -709,7 +727,7 @@ export default function Suppliers() {
                         </button>
                         {supplier.phone && (
                           <a
-                            href={`https://wa.me/2${supplier.phone.startsWith('0') ? supplier.phone.substring(1) : supplier.phone}`}
+                            href={`https://wa.me/${formatWhatsAppPhone(supplier.phone)}`}
                             target="_blank"
                             rel="noopener noreferrer"
                             onClick={(e) => e.stopPropagation()}
@@ -885,12 +903,7 @@ export default function Suppliers() {
                                     return;
                                   }
                                   
-                                  let phone = s.phone;
-                                  if (phone.startsWith('0')) {
-                                    phone = '2' + phone.substring(1);
-                                  } else if (!phone.startsWith('2')) {
-                                    phone = '2' + phone;
-                                  }
+                                  const phone = formatWhatsAppPhone(s.phone);
                                   const textMsg = `مرحباً،\nمرفق تفاصيل فاتورة المشتريات رقم: ${row.rawPurchase.id.slice(-6).toUpperCase()}\nبتاريخ: ${new Date(row.rawPurchase.date).toLocaleDateString('ar-EG')}\nالإجمالي: ${row.rawPurchase.total.toLocaleString()} ج.م\nالمدفوع: ${row.rawPurchase.paid.toLocaleString()} ج.م\nالمتبقي: ${(row.rawPurchase.total - row.rawPurchase.paid).toLocaleString()} ج.م`;
                                   window.open(`https://wa.me/${phone}?text=${encodeURIComponent(textMsg)}`, '_blank');
                                 }}
@@ -943,6 +956,7 @@ export default function Suppliers() {
                 <label className="text-xs font-bold text-[#47516B] dark:text-[#A1ABCA]">الرصيد الافتتاحي (ج.م)</label>
                 <input 
                   type="number" 
+                  step="any"
                   placeholder="0"
                   value={newSupplier.balance} 
                   onChange={e => setNewSupplier({...newSupplier, balance: e.target.value === '' ? '' : Number(e.target.value)})} 
@@ -1038,7 +1052,7 @@ export default function Suppliers() {
                              className="w-full border border-[#D4E1F5] dark:border-[#2E284A] rounded-xl px-3 py-2 text-sm focus:ring-2 focus:ring-[#5496FA]/25 focus:border-[#5496FA] focus:outline-none bg-white dark:bg-[#110E1E] text-[#0A041A] dark:text-[#F4F7FF]"
                            />
                            <input 
-                             type="number" min="0" placeholder="سعر البيع للجمهور" required
+                             type="number" min="0" step="any" placeholder="سعر البيع للجمهور" required
                              value={item.newSellPrice || ''}
                              onChange={(e) => {
                                 const newItems = [...purchaseItems];
@@ -1082,7 +1096,7 @@ export default function Suppliers() {
                          <div className="flex-1">
                            <label className="text-[10px] text-[#47516B] dark:text-[#A1ABCA] block mb-1">تكلفة الشراء للقطعة</label>
                            <input 
-                             type="number" min="0" placeholder="التكلفة" required
+                             type="number" min="0" step="any" placeholder="التكلفة" required
                              value={item.cost || ''}
                              onChange={(e) => {
                                 const newItems = [...purchaseItems];
@@ -1109,7 +1123,7 @@ export default function Suppliers() {
                 <div className="mt-4 pt-4 border-t border-[#E1EAF8] dark:border-[#25203B]">
                    <label className="text-xs font-bold text-[#47516B] dark:text-[#A1ABCA] block mb-1">المبلغ المدفوع كاش للمورد (ج.م)</label>
                    <input 
-                     type="number" min="0" required
+                     type="number" min="0" step="any" required
                      value={paidAmount} onChange={e => setPaidAmount(Number(e.target.value))}
                      className="w-full md:w-1/2 border border-[#D4E1F5] dark:border-[#2E284A] bg-white dark:bg-[#110E1E] text-[#0A041A] dark:text-[#F4F7FF] rounded-xl px-3 py-2 text-sm focus:ring-2 focus:ring-[#5496FA]/25 focus:border-[#5496FA] focus:outline-none tabular-nums"
                    />
@@ -1118,8 +1132,10 @@ export default function Suppliers() {
               </div>
 
               <div className="pt-4 flex justify-end gap-3">
-                <button type="button" onClick={() => setIsPurchaseModalOpen(false)} className="px-6 py-2.5 text-sm font-bold text-[#47516B] dark:text-[#A1ABCA] bg-[#F5F8FF] dark:bg-[#181429] border border-[#E1EAF8] dark:border-[#2E284A] rounded-xl hover:bg-[#EEF4FE] dark:hover:bg-[#201B36] cursor-pointer">إلغاء</button>
-                <button type="submit" className="px-6 py-2.5 text-sm font-bold text-white bg-[#5496FA] rounded-xl hover:bg-[#3B82F6] cursor-pointer shadow-sm shadow-[#5496FA]/25">تأكيد الإدخال للمخزن</button>
+                <button type="button" disabled={isSubmittingPurchase} onClick={() => setIsPurchaseModalOpen(false)} className="px-6 py-2.5 text-sm font-bold text-[#47516B] dark:text-[#A1ABCA] bg-[#F5F8FF] dark:bg-[#181429] border border-[#E1EAF8] dark:border-[#2E284A] rounded-xl hover:bg-[#EEF4FE] dark:hover:bg-[#201B36] cursor-pointer disabled:opacity-60">إلغاء</button>
+                <button type="submit" disabled={isSubmittingPurchase} className="px-6 py-2.5 text-sm font-bold text-white bg-[#5496FA] rounded-xl hover:bg-[#3B82F6] cursor-pointer shadow-sm shadow-[#5496FA]/25 disabled:opacity-60 disabled:cursor-wait">
+                  {isSubmittingPurchase ? 'جاري التسجيل...' : 'تأكيد الإدخال للمخزن'}
+                </button>
               </div>
             </form>
           </div>
@@ -1152,10 +1168,11 @@ export default function Suppliers() {
                   <input 
                     required 
                     type="number" 
-                    min="1"
+                    min="0.01"
+                    step="any"
                     max={paymentSupplier.balance}
                     value={paymentAmount} 
-                    onChange={e => setPaymentAmount(Number(e.target.value))} 
+                    onChange={e => setPaymentAmount(e.target.value === '' ? '' : Number(e.target.value))} 
                     className="w-full border border-[#D4E1F5] dark:border-[#2E284A] bg-white dark:bg-[#181429] text-[#0A041A] dark:text-[#F4F7FF] rounded-xl px-4 py-3 text-lg font-bold flex-1 text-left focus:ring-2 focus:ring-[#5496FA]/25 focus:border-[#5496FA] focus:outline-none tabular-nums" 
                     dir="ltr"
                   />
@@ -1171,11 +1188,11 @@ export default function Suppliers() {
               />
 
               <div className="pt-4 flex justify-end gap-3 mt-2">
-                <button type="button" onClick={() => setPaymentSupplier(null)} className="px-4 py-2.5 text-sm font-bold text-[#47516B] dark:text-[#A1ABCA] bg-[#F5F8FF] dark:bg-[#181429] border border-[#E1EAF8] dark:border-[#2E284A] rounded-xl hover:bg-[#EEF4FE] dark:hover:bg-[#201B36] cursor-pointer">
+                <button type="button" disabled={isSubmittingPayment} onClick={() => setPaymentSupplier(null)} className="px-4 py-2.5 text-sm font-bold text-[#47516B] dark:text-[#A1ABCA] bg-[#F5F8FF] dark:bg-[#181429] border border-[#E1EAF8] dark:border-[#2E284A] rounded-xl hover:bg-[#EEF4FE] dark:hover:bg-[#201B36] cursor-pointer disabled:opacity-60">
                   إلغاء
                 </button>
-                <button type="submit" className="px-6 py-2.5 text-sm font-bold text-white bg-[#5496FA] rounded-xl hover:bg-[#3B82F6] cursor-pointer shadow-sm shadow-[#5496FA]/25">
-                  تأكيد السداد
+                <button type="submit" disabled={isSubmittingPayment} className="px-6 py-2.5 text-sm font-bold text-white bg-[#5496FA] rounded-xl hover:bg-[#3B82F6] cursor-pointer shadow-sm shadow-[#5496FA]/25 disabled:opacity-60 disabled:cursor-wait">
+                  {isSubmittingPayment ? 'جاري التسجيل...' : 'تأكيد السداد'}
                 </button>
               </div>
             </form>

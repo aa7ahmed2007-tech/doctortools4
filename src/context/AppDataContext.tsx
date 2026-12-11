@@ -149,6 +149,28 @@ const safeNum = (val: unknown, fallback = 0): number => {
   return Number.isFinite(n) ? n : fallback;
 };
 
+const roundMoney = (val: number): number => {
+  if (!Number.isFinite(val)) return 0;
+  const rounded = Math.round((val + Number.EPSILON) * 100) / 100;
+  return Object.is(rounded, -0) ? 0 : rounded;
+};
+
+const getNextSequentialNumber = (prefix: string, existingValues: Array<string | undefined>, base = 1000): string => {
+  const prefixUpper = `${prefix.toUpperCase()}-`;
+  let maxNum = base;
+  for (const raw of existingValues) {
+    if (!raw) continue;
+    const upper = String(raw).trim().toUpperCase();
+    if (upper.startsWith(prefixUpper)) {
+      const parsed = parseInt(upper.slice(prefixUpper.length), 10);
+      if (Number.isFinite(parsed) && parsed > maxNum) {
+        maxNum = parsed;
+      }
+    }
+  }
+  return `${prefix}-${maxNum + 1}`;
+};
+
 const safeTimestamp = (val: unknown, fallback: number): number => {
   const n = typeof val === 'number' ? val : Number(val);
   return Number.isFinite(n) && n > 0 ? n : fallback;
@@ -430,6 +452,11 @@ type AppDataContextType = {
   markAllNotificationsRead: () => Promise<void>;
   updateBusinessProfile: (profile: BusinessProfile) => Promise<void>;
 
+  autoBackupEnabled: boolean;
+  setAutoBackupEnabled: (enabled: boolean) => void;
+  lastAutoBackupAt: string | null;
+  triggerAutoBackupDownload: () => void;
+
   exportFullBackup: (options?: { includePassword?: boolean }) => FullSystemBackup;
   restoreFullBackup: (
     backup: FullSystemBackup,
@@ -472,10 +499,33 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
   const initialSyncedSessionRef = useRef<string | null>(null);
   const isRestoringRef = useRef(false);
   const isSyncingRef = useRef(false);
+  const pendingDocWritesRef = useRef<Map<string, Promise<void>>>(new Map());
+
+  const [autoBackupEnabled, setAutoBackupEnabledState] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('doctor_tools_auto_backup_enabled') !== 'false';
+    } catch {
+      return true;
+    }
+  });
+  const [lastAutoBackupAt, setLastAutoBackupAt] = useState<string | null>(() => {
+    try {
+      return localStorage.getItem('doctor_tools_last_auto_backup_at');
+    } catch {
+      return null;
+    }
+  });
+
+  const setAutoBackupEnabled = useCallback((enabled: boolean) => {
+    setAutoBackupEnabledState(enabled);
+    try {
+      localStorage.setItem('doctor_tools_auto_backup_enabled', String(enabled));
+    } catch {}
+  }, []);
 
   const safeFirestoreOperation = useCallback(
-    (operation: () => Promise<void>, path: string, opType: OperationType = OperationType.WRITE) => {
-      operation()
+    (operation: () => Promise<void>, path: string, opType: OperationType = OperationType.WRITE): Promise<void> => {
+      return operation()
         .then(() => {
           setLastSyncError(null);
           setSyncStatus('synced');
@@ -1165,43 +1215,111 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     }
   }, [canUseCloud, syncSessionKey, syncNow]);
 
-  // Automatically generate and store a full system backup in localStorage every 24 hours
+  const triggerAutoBackupDownload = useCallback(() => {
+    try {
+      const current = latestStateRef.current;
+      let currentTheme: 'light' | 'dark' | 'system' | undefined;
+      try {
+        const savedTheme = localStorage.getItem('autoserv_theme');
+        if (savedTheme === 'light' || savedTheme === 'dark' || savedTheme === 'system') {
+          currentTheme = savedTheme;
+        }
+      } catch {}
+
+      const autoBackup = buildFullSystemBackup({
+        businessProfile: current.businessProfile,
+        categories: current.categories,
+        categoriesDocs: current.categoriesDocs,
+        inventory: current.inventory,
+        customers: current.customers,
+        suppliers: current.suppliers,
+        invoices: current.invoices,
+        purchases: current.purchases,
+        notifications: current.notifications,
+        theme: currentTheme,
+      });
+
+      const nowMs = Date.now();
+      try {
+        localStorage.setItem('doctor_tools_last_auto_backup_at', autoBackup.exportedAt);
+        localStorage.setItem('doctor_tools_last_auto_backup_download_ts', String(nowMs));
+        localStorage.setItem('doctor_tools_last_auto_backup_ts', String(nowMs));
+        localStorage.setItem('doctor_tools_last_backup_at', autoBackup.exportedAt);
+      } catch {}
+      setLastAutoBackupAt(autoBackup.exportedAt);
+
+      const jsonString = JSON.stringify(autoBackup, null, 2);
+
+      // Save latest snapshot locally as an extra safety net (ignore quota errors for very large DBs)
+      try {
+        localStorage.setItem('doctor_tools_auto_backup_file', jsonString);
+      } catch {}
+
+      // Automatically download the .json backup file to the user's device
+      const blob = new Blob([jsonString], { type: 'application/json;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const nowDate = new Date(nowMs);
+      const pad = (n: number) => String(n).padStart(2, '0');
+      const stamp = `${nowDate.getFullYear()}-${pad(nowDate.getMonth() + 1)}-${pad(nowDate.getDate())}_${pad(nowDate.getHours())}-${pad(nowDate.getMinutes())}`;
+      const fileName = `doctor-tools-auto-backup-${stamp}.json`;
+
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = fileName;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+    } catch (e) {
+      console.warn('Auto backup download failed:', e);
+    }
+  }, []);
+
+  // Automatically download a full system backup every 12 hours
   useEffect(() => {
-    if (!uid) return;
+    if (!uid || !autoBackupEnabled) return;
+    // Wait until initial cloud sync has completed so we never download an empty pre-sync snapshot
+    if (canUseCloud && syncedSessionKey !== syncSessionKey) return;
+
+    const TWELVE_HOURS_MS = 12 * 60 * 60 * 1000;
+    const LAST_AUTO_DOWNLOAD_KEY = 'doctor_tools_last_auto_backup_download_ts';
+
     const checkAndRunAutoBackup = () => {
       try {
-        const lastAutoBackupKey = 'doctor_tools_last_auto_backup_ts';
-        const lastTs = Number(localStorage.getItem(lastAutoBackupKey) || 0);
+        if (isRestoringRef.current) return;
+        const lastTs = Number(localStorage.getItem(LAST_AUTO_DOWNLOAD_KEY) || 0);
         const now = Date.now();
-        const TWENTY_FOUR_HOURS = 24 * 60 * 60 * 1000;
 
-        if (now - lastTs >= TWENTY_FOUR_HOURS) {
-          const current = latestStateRef.current;
-          const autoBackup = buildFullSystemBackup({
-            businessProfile: current.businessProfile,
-            categories: current.categories,
-            categoriesDocs: current.categoriesDocs,
-            inventory: current.inventory,
-            customers: current.customers,
-            suppliers: current.suppliers,
-            invoices: current.invoices,
-            purchases: current.purchases,
-            notifications: current.notifications,
-          });
-          
-          localStorage.setItem('doctor_tools_last_auto_backup_at', autoBackup.exportedAt);
-          localStorage.setItem(lastAutoBackupKey, String(now));
-          localStorage.setItem('doctor_tools_auto_backup_file', JSON.stringify(autoBackup));
+        if (now - lastTs >= TWELVE_HOURS_MS) {
+          // Stamp immediately before download to prevent duplicate downloads across multiple open tabs
+          localStorage.setItem(LAST_AUTO_DOWNLOAD_KEY, String(now));
+          triggerAutoBackupDownload();
         }
       } catch (e) {
-        console.warn('Auto backup failed:', e);
+        console.warn('Auto backup check failed:', e);
       }
     };
 
-    checkAndRunAutoBackup();
-    const interval = setInterval(checkAndRunAutoBackup, 60 * 60 * 1000); // Check every hour
-    return () => clearInterval(interval);
-  }, [uid]);
+    // Slight delay after sync so latestStateRef is flushed with fresh cloud records
+    const initialTimer = setTimeout(checkAndRunAutoBackup, 1500);
+    const interval = setInterval(checkAndRunAutoBackup, 5 * 60 * 1000); // Check every 5 minutes
+
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        checkAndRunAutoBackup();
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+    window.addEventListener('focus', handleVisibilityOrFocus);
+
+    return () => {
+      clearTimeout(initialTimer);
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+    };
+  }, [uid, canUseCloud, syncSessionKey, syncedSessionKey, autoBackupEnabled, triggerAutoBackupDownload]);
 
   // Automatically reconcile any offline changes when internet connection returns
   useEffect(() => {
@@ -1426,22 +1544,28 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
       updatedAt: now
     } as InventoryItem;
 
-    setInventory(prev => {
-      const updated = [newItem, ...prev.filter(i => i.id !== newId)].sort((a, b) => getRecordTimestamp(b) - getRecordTimestamp(a));
-      try {
-        localStorage.setItem('doctor_tools_inventory', JSON.stringify(updated));
-      } catch {}
-      return updated;
-    });
+    const nextInv = [newItem, ...latestStateRef.current.inventory.filter(i => i.id !== newId)]
+      .sort((a, b) => getRecordTimestamp(b) - getRecordTimestamp(a));
+    latestStateRef.current.inventory = nextInv;
+    setInventory(nextInv);
+    try {
+      localStorage.setItem('doctor_tools_inventory', JSON.stringify(nextInv));
+    } catch {}
 
     if (canUseCloud && uid && newRef) {
-      safeFirestoreOperation(async () => {
+      const writePromise = safeFirestoreOperation(async () => {
         await setDoc(newRef, sanitizeInventoryPayload(uid, { ...cleanedItem, date: effectiveDate }, effectiveCreatedAt, now));
       }, `users/${uid}/inventory/${newId}`, OperationType.CREATE);
+      pendingDocWritesRef.current.set(newId, writePromise);
+      writePromise.finally(() => {
+        if (pendingDocWritesRef.current.get(newId) === writePromise) {
+          pendingDocWritesRef.current.delete(newId);
+        }
+      });
     }
 
     return newId;
-  }, [canUseCloud, uid]);
+  }, [canUseCloud, safeFirestoreOperation, uid]);
   
   const updateInventoryItem = useCallback(async (id: string, item: Omit<InventoryItem, 'id'>) => {
     const cleanedItem = Object.fromEntries(
@@ -1449,28 +1573,27 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     ) as Omit<InventoryItem, 'id'>;
 
     const now = Date.now();
-    const existingItem = inventory.find(inv => inv.id === id);
+    const existingItem = latestStateRef.current.inventory.find(inv => inv.id === id);
     const createdAt = existingItem?.createdAt || now;
     const parsedDate = parseFlexibleDate(cleanedItem.date);
     const effectiveDate = parsedDate ? parsedDate.toISOString() : (existingItem?.date || new Date(createdAt).toISOString());
     const finalPayload = { ...cleanedItem, date: effectiveDate };
 
-    setInventory(prev => {
-      const updated = prev
-        .map(inv => inv.id === id ? { ...inv, ...finalPayload, updatedAt: now } : inv)
-        .sort((a, b) => getRecordTimestamp(b) - getRecordTimestamp(a));
-      try {
-        localStorage.setItem('doctor_tools_inventory', JSON.stringify(updated));
-      } catch {}
-      return updated;
-    });
+    const nextInv = latestStateRef.current.inventory
+      .map(inv => inv.id === id ? { ...inv, ...finalPayload, updatedAt: now } : inv)
+      .sort((a, b) => getRecordTimestamp(b) - getRecordTimestamp(a));
+    latestStateRef.current.inventory = nextInv;
+    setInventory(nextInv);
+    try {
+      localStorage.setItem('doctor_tools_inventory', JSON.stringify(nextInv));
+    } catch {}
 
     if (canUseCloud && uid && isValidFirestoreId(id)) {
       safeFirestoreOperation(async () => {
         await setDoc(doc(db, 'users', uid, 'inventory', id), sanitizeInventoryPayload(uid, finalPayload, createdAt, now), { merge: true });
       }, `users/${uid}/inventory/${id}`, OperationType.UPDATE);
     }
-  }, [canUseCloud, inventory, uid]);
+  }, [canUseCloud, safeFirestoreOperation, uid]);
   
   const deleteInventoryItem = useCallback(async (id: string) => {
     setInventory(prev => {
@@ -1535,7 +1658,10 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
   }, [canUseCloud, categoriesDocs, uid]);
 
   const addCustomer = useCallback(async (customer: Omit<Customer, 'id' | 'serialNumber'>): Promise<string> => {
-    const serialNumber = `CUST-${1000 + customers.length + 1}`;
+    const serialNumber = getNextSequentialNumber(
+      'CUST',
+      latestStateRef.current.customers.map(c => c.serialNumber)
+    );
     const now = Date.now();
     const parsedDate = parseFlexibleDate(customer.date);
     const effectiveDate = (parsedDate ?? new Date(now)).toISOString();
@@ -1545,6 +1671,7 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
 
     const newCust: Customer = {
       ...customer,
+      balance: roundMoney(safeNum(customer.balance, 0)),
       date: effectiveDate,
       id: newId,
       serialNumber,
@@ -1552,58 +1679,66 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
       updatedAt: now
     };
 
-    setCustomers(prev => {
-      const updated = [newCust, ...prev.filter(c => c.id !== newId)].sort((a, b) => getRecordTimestamp(b) - getRecordTimestamp(a));
-      try { localStorage.setItem('doctor_tools_customers', JSON.stringify(updated)); } catch {}
-      return updated;
-    });
+    const nextCusts = [newCust, ...latestStateRef.current.customers.filter(c => c.id !== newId)]
+      .sort((a, b) => getRecordTimestamp(b) - getRecordTimestamp(a));
+    latestStateRef.current.customers = nextCusts;
+    setCustomers(nextCusts);
+    try { localStorage.setItem('doctor_tools_customers', JSON.stringify(nextCusts)); } catch {}
 
     if (canUseCloud && uid && newRef) {
-      safeFirestoreOperation(async () => {
-        await setDoc(newRef, sanitizeCustomerPayload(uid, { ...customer, date: effectiveDate }, serialNumber, effectiveCreatedAt, now));
+      const writePromise = safeFirestoreOperation(async () => {
+        await setDoc(newRef, sanitizeCustomerPayload(uid, newCust, serialNumber, effectiveCreatedAt, now));
       }, `users/${uid}/customers/${newId}`, OperationType.CREATE);
+      pendingDocWritesRef.current.set(newId, writePromise);
+      writePromise.finally(() => {
+        if (pendingDocWritesRef.current.get(newId) === writePromise) {
+          pendingDocWritesRef.current.delete(newId);
+        }
+      });
     }
 
     return newId;
-  }, [canUseCloud, customers.length, uid]);
+  }, [canUseCloud, safeFirestoreOperation, uid]);
 
   const updateCustomer = useCallback(async (id: string, customer: Omit<Customer, 'id' | 'serialNumber'>) => {
     const now = Date.now();
-    const existingCust = customers.find(c => c.id === id);
+    const existingCust = latestStateRef.current.customers.find(c => c.id === id);
     const createdAt = existingCust?.createdAt || now;
     const serialNumber = existingCust?.serialNumber || 'CUST-1000';
     const parsedDate = parseFlexibleDate(customer.date);
     const effectiveDate = parsedDate ? parsedDate.toISOString() : (existingCust?.date || new Date(createdAt).toISOString());
-    const finalPayload = { ...customer, date: effectiveDate };
+    const finalPayload = {
+      ...customer,
+      balance: roundMoney(safeNum(customer.balance, 0)),
+      date: effectiveDate,
+    };
 
-    setCustomers(prev => {
-      const updated = prev
-        .map(c => c.id === id ? { ...c, ...finalPayload, updatedAt: now } : c)
-        .sort((a, b) => getRecordTimestamp(b) - getRecordTimestamp(a));
-      try { localStorage.setItem('doctor_tools_customers', JSON.stringify(updated)); } catch {}
-      return updated;
-    });
+    const nextCusts = latestStateRef.current.customers
+      .map(c => c.id === id ? { ...c, ...finalPayload, updatedAt: now } : c)
+      .sort((a, b) => getRecordTimestamp(b) - getRecordTimestamp(a));
+    latestStateRef.current.customers = nextCusts;
+    setCustomers(nextCusts);
+    try { localStorage.setItem('doctor_tools_customers', JSON.stringify(nextCusts)); } catch {}
 
     if (canUseCloud && uid && isValidFirestoreId(id)) {
       safeFirestoreOperation(async () => {
         await setDoc(doc(db, 'users', uid, 'customers', id), sanitizeCustomerPayload(uid, finalPayload, serialNumber, createdAt, now), { merge: true });
       }, `users/${uid}/customers/${id}`, OperationType.UPDATE);
     }
-  }, [canUseCloud, customers, uid]);
+  }, [canUseCloud, safeFirestoreOperation, uid]);
 
   const deleteCustomer = useCallback(async (id: string) => {
-    setCustomers(prev => {
-      const updated = prev.filter(c => c.id !== id);
-      try { localStorage.setItem('doctor_tools_customers', JSON.stringify(updated)); } catch {}
-      return updated;
-    });
+    const nextCusts = latestStateRef.current.customers.filter(c => c.id !== id);
+    latestStateRef.current.customers = nextCusts;
+    setCustomers(nextCusts);
+    try { localStorage.setItem('doctor_tools_customers', JSON.stringify(nextCusts)); } catch {}
 
     if (canUseCloud && uid && isValidFirestoreId(id)) {
       safeFirestoreOperation(async () => {
         await deleteDoc(doc(db, 'users', uid, 'customers', id));
       }, `users/${uid}/customers/${id}`, OperationType.DELETE);
     }
-  }, [canUseCloud, uid]);
+  }, [canUseCloud, safeFirestoreOperation, uid]);
 
   const addSupplier = useCallback(async (supplier: Omit<Supplier, 'id'>) => {
     const now = Date.now();
@@ -1615,290 +1750,349 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
 
     const newSup: Supplier = {
       ...supplier,
+      balance: roundMoney(safeNum(supplier.balance, 0)),
       date: effectiveDate,
       id: newId,
       createdAt: effectiveCreatedAt,
       updatedAt: now
     };
 
-    setSuppliers(prev => {
-      const updated = [newSup, ...prev.filter(s => s.id !== newId)].sort((a, b) => getRecordTimestamp(b) - getRecordTimestamp(a));
-      try { localStorage.setItem('doctor_tools_suppliers', JSON.stringify(updated)); } catch {}
-      return updated;
-    });
+    const nextSups = [newSup, ...latestStateRef.current.suppliers.filter(s => s.id !== newId)]
+      .sort((a, b) => getRecordTimestamp(b) - getRecordTimestamp(a));
+    latestStateRef.current.suppliers = nextSups;
+    setSuppliers(nextSups);
+    try { localStorage.setItem('doctor_tools_suppliers', JSON.stringify(nextSups)); } catch {}
 
     if (canUseCloud && uid && newRef) {
-      safeFirestoreOperation(async () => {
-        await setDoc(newRef, sanitizeSupplierPayload(uid, { ...supplier, date: effectiveDate }, effectiveCreatedAt, now));
+      const writePromise = safeFirestoreOperation(async () => {
+        await setDoc(newRef, sanitizeSupplierPayload(uid, newSup, effectiveCreatedAt, now));
       }, `users/${uid}/suppliers/${newId}`, OperationType.CREATE);
+      pendingDocWritesRef.current.set(newId, writePromise);
+      writePromise.finally(() => {
+        if (pendingDocWritesRef.current.get(newId) === writePromise) {
+          pendingDocWritesRef.current.delete(newId);
+        }
+      });
     }
-  }, [canUseCloud, uid]);
+  }, [canUseCloud, safeFirestoreOperation, uid]);
 
   const updateSupplier = useCallback(async (id: string, supplier: Omit<Supplier, 'id'>) => {
     const now = Date.now();
-    const existingSup = suppliers.find(s => s.id === id);
+    const existingSup = latestStateRef.current.suppliers.find(s => s.id === id);
     const createdAt = existingSup?.createdAt || now;
     const parsedDate = parseFlexibleDate(supplier.date);
     const effectiveDate = parsedDate ? parsedDate.toISOString() : (existingSup?.date || new Date(createdAt).toISOString());
-    const finalPayload = { ...supplier, date: effectiveDate };
+    const finalPayload = {
+      ...supplier,
+      balance: roundMoney(safeNum(supplier.balance, 0)),
+      date: effectiveDate,
+    };
 
-    setSuppliers(prev => {
-      const updated = prev
-        .map(s => s.id === id ? { ...s, ...finalPayload, updatedAt: now } : s)
-        .sort((a, b) => getRecordTimestamp(b) - getRecordTimestamp(a));
-      try { localStorage.setItem('doctor_tools_suppliers', JSON.stringify(updated)); } catch {}
-      return updated;
-    });
+    const nextSups = latestStateRef.current.suppliers
+      .map(s => s.id === id ? { ...s, ...finalPayload, updatedAt: now } : s)
+      .sort((a, b) => getRecordTimestamp(b) - getRecordTimestamp(a));
+    latestStateRef.current.suppliers = nextSups;
+    setSuppliers(nextSups);
+    try { localStorage.setItem('doctor_tools_suppliers', JSON.stringify(nextSups)); } catch {}
 
     if (canUseCloud && uid && isValidFirestoreId(id)) {
       safeFirestoreOperation(async () => {
         await setDoc(doc(db, 'users', uid, 'suppliers', id), sanitizeSupplierPayload(uid, finalPayload, createdAt, now), { merge: true });
       }, `users/${uid}/suppliers/${id}`, OperationType.UPDATE);
     }
-  }, [canUseCloud, suppliers, uid]);
+  }, [canUseCloud, safeFirestoreOperation, uid]);
 
   const deleteSupplier = useCallback(async (id: string) => {
-    setSuppliers(prev => {
-      const updated = prev.filter(s => s.id !== id);
-      try { localStorage.setItem('doctor_tools_suppliers', JSON.stringify(updated)); } catch {}
-      return updated;
-    });
+    const nextSups = latestStateRef.current.suppliers.filter(s => s.id !== id);
+    latestStateRef.current.suppliers = nextSups;
+    setSuppliers(nextSups);
+    try { localStorage.setItem('doctor_tools_suppliers', JSON.stringify(nextSups)); } catch {}
 
     if (canUseCloud && uid && isValidFirestoreId(id)) {
       safeFirestoreOperation(async () => {
         await deleteDoc(doc(db, 'users', uid, 'suppliers', id));
       }, `users/${uid}/suppliers/${id}`, OperationType.DELETE);
     }
-  }, [canUseCloud, uid]);
+  }, [canUseCloud, safeFirestoreOperation, uid]);
 
   const createInvoice = useCallback(async (invoice: Omit<Invoice, 'id' | 'invoiceNumber'>) => {
     const isQuote = invoice.isQuote || false;
-    const invoiceNumber = isQuote 
-      ? `QT-${1000 + invoices.filter(i => i.isQuote).length + 1}`
-      : `INV-${1000 + invoices.length + 1}`;
+    const currentInvoices = latestStateRef.current.invoices;
+    const invoiceNumber = isQuote
+      ? getNextSequentialNumber('QT', currentInvoices.map(i => i.invoiceNumber))
+      : getNextSequentialNumber('INV', currentInvoices.map(i => i.invoiceNumber));
     
     const now = Date.now();
     const newRef = canUseCloud && uid ? doc(collection(db, 'users', uid, 'invoices')) : null;
     const newId = newRef ? newRef.id : makeLocalDocId('invdoc');
 
+    const normalizedTotal = roundMoney(safeNum(invoice.total, 0));
+    const normalizedPaid = isQuote ? 0 : roundMoney(safeNum(invoice.paid, 0));
+
     const newInv: Invoice = {
       ...invoice,
+      total: normalizedTotal,
+      paid: normalizedPaid,
       id: newId,
       invoiceNumber,
       createdAt: now,
       updatedAt: now
     };
 
-    setInvoices(prev => {
-      const updated = [newInv, ...prev].sort((a, b) => new Date(b.date || 0).getTime() - new Date(a.date || 0).getTime());
-      try { localStorage.setItem('doctor_tools_invoices', JSON.stringify(updated)); } catch {}
-      return updated;
-    });
+    const nextInvoices = [newInv, ...currentInvoices].sort((a, b) => getRecordTimestamp(b) - getRecordTimestamp(a));
+    latestStateRef.current.invoices = nextInvoices;
+    setInvoices(nextInvoices);
+    try { localStorage.setItem('doctor_tools_invoices', JSON.stringify(nextInvoices)); } catch {}
+
+    const qtyUpdates = new Map<string, number>();
+    let targetCustomerUpdate: { id: string; balance: number } | null = null;
 
     if (!isQuote) {
-      setInventory(prev => {
-        const updated = prev.map(inv => {
-          const sold = invoice.items.find(it => it.itemId === inv.id);
-          if (sold) {
-            return { ...inv, quantity: inv.quantity - sold.quantity, updatedAt: now };
+      const soldByItemId = new Map<string, number>();
+      for (const it of invoice.items) {
+        if (!it.itemId) continue;
+        soldByItemId.set(it.itemId, (soldByItemId.get(it.itemId) || 0) + safeNum(it.quantity, 0));
+      }
+
+      if (soldByItemId.size > 0) {
+        const nextInv = latestStateRef.current.inventory.map(inv => {
+          const soldQty = soldByItemId.get(inv.id);
+          if (soldQty) {
+            const newQty = roundMoney(inv.quantity - soldQty);
+            qtyUpdates.set(inv.id, newQty);
+            return { ...inv, quantity: newQty, updatedAt: now };
           }
           return inv;
         });
-        try { localStorage.setItem('doctor_tools_inventory', JSON.stringify(updated)); } catch {}
-        return updated;
-      });
+        latestStateRef.current.inventory = nextInv;
+        setInventory(nextInv);
+        try { localStorage.setItem('doctor_tools_inventory', JSON.stringify(nextInv)); } catch {}
+      }
 
-      const remaining = invoice.total - invoice.paid;
+      const remaining = roundMoney(normalizedTotal - normalizedPaid);
       if (remaining !== 0 && invoice.customerId) {
-        setCustomers(prev => {
-          const updated = prev.map(c => {
-            if (c.id === invoice.customerId) {
-              return { ...c, balance: c.balance + remaining, updatedAt: now };
-            }
-            return c;
-          });
-          try { localStorage.setItem('doctor_tools_customers', JSON.stringify(updated)); } catch {}
-          return updated;
+        const nextCusts = latestStateRef.current.customers.map(c => {
+          if (c.id === invoice.customerId) {
+            const nextBal = roundMoney(c.balance + remaining);
+            targetCustomerUpdate = { id: c.id, balance: nextBal };
+            return { ...c, balance: nextBal, updatedAt: now };
+          }
+          return c;
         });
+        latestStateRef.current.customers = nextCusts;
+        setCustomers(nextCusts);
+        try { localStorage.setItem('doctor_tools_customers', JSON.stringify(nextCusts)); } catch {}
       }
     }
 
     if (canUseCloud && uid && newRef) {
+      const pendingDeps: Promise<void>[] = [];
+      if (targetCustomerUpdate && pendingDocWritesRef.current.has(targetCustomerUpdate.id)) {
+        pendingDeps.push(pendingDocWritesRef.current.get(targetCustomerUpdate.id)!);
+      }
+      for (const itemId of qtyUpdates.keys()) {
+        if (pendingDocWritesRef.current.has(itemId)) {
+          pendingDeps.push(pendingDocWritesRef.current.get(itemId)!);
+        }
+      }
+
       safeFirestoreOperation(async () => {
+        if (pendingDeps.length > 0) {
+          await Promise.all(pendingDeps);
+        }
         const batch = writeBatch(db);
-        batch.set(newRef, sanitizeInvoicePayload(uid, invoice, invoiceNumber, now, now));
+        batch.set(newRef, sanitizeInvoicePayload(uid, newInv, invoiceNumber, now, now));
         
         if (!isQuote) {
-          for (const item of invoice.items) {
-            const currentItem = inventory.find(i => i.id === item.itemId);
-            if (currentItem && isValidFirestoreId(item.itemId)) {
-              const invRef = doc(db, 'users', uid, 'inventory', item.itemId);
-              batch.update(invRef, { quantity: currentItem.quantity - item.quantity, updatedAt: now });
+          qtyUpdates.forEach((newQty, itemId) => {
+            if (isValidFirestoreId(itemId)) {
+              batch.update(doc(db, 'users', uid, 'inventory', itemId), { quantity: newQty, updatedAt: now });
             }
-          }
+          });
 
-          const remaining = invoice.total - invoice.paid;
-          if (remaining !== 0 && invoice.customerId && isValidFirestoreId(invoice.customerId)) {
-            const currentCust = customers.find(c => c.id === invoice.customerId);
-            if (currentCust) {
-              const custRef = doc(db, 'users', uid, 'customers', invoice.customerId);
-              batch.update(custRef, { balance: currentCust.balance + remaining, updatedAt: now });
-            }
+          if (targetCustomerUpdate && isValidFirestoreId(targetCustomerUpdate.id)) {
+            batch.update(doc(db, 'users', uid, 'customers', targetCustomerUpdate.id), {
+              balance: targetCustomerUpdate.balance,
+              updatedAt: now
+            });
           }
         }
         
         await batch.commit();
       }, `users/${uid}/invoices/${newId}`, OperationType.CREATE);
     }
-  }, [canUseCloud, customers, inventory, invoices, uid]);
+  }, [canUseCloud, safeFirestoreOperation, uid]);
 
   const updateInvoice = useCallback(async (id: string, invoice: Omit<Invoice, 'id' | 'invoiceNumber'>) => {
-    const existingInvoice = invoices.find(inv => inv.id === id);
+    const existingInvoice = latestStateRef.current.invoices.find(inv => inv.id === id);
     if (!existingInvoice) return;
 
     const now = Date.now();
-    setInvoices(prev => {
-      const updated = prev
-        .map(inv => inv.id === id ? { ...inv, ...invoice, updatedAt: now } : inv)
-        .sort((a, b) => new Date(b.date || 0).getTime() - new Date(a.date || 0).getTime());
-      try { localStorage.setItem('doctor_tools_invoices', JSON.stringify(updated)); } catch {}
-      return updated;
-    });
-
     const wasQuote = existingInvoice.isQuote || false;
     const isQuote = invoice.isQuote || false;
+    const normalizedTotal = roundMoney(safeNum(invoice.total, 0));
+    const normalizedPaid = isQuote ? 0 : roundMoney(safeNum(invoice.paid, 0));
 
-    if (!wasQuote && !isQuote) {
-      setInventory(prev => {
-        const updated = prev.map(inv => {
-          const oldItem = existingInvoice.items.find(it => it.itemId === inv.id);
-          const newItem = invoice.items.find(it => it.itemId === inv.id);
-          let qty = inv.quantity;
-          if (oldItem) qty += oldItem.quantity;
-          if (newItem) qty -= newItem.quantity;
-          return qty !== inv.quantity ? { ...inv, quantity: qty, updatedAt: now } : inv;
-        });
-        try { localStorage.setItem('doctor_tools_inventory', JSON.stringify(updated)); } catch {}
-        return updated;
+    const updatedInvPayload = {
+      ...invoice,
+      total: normalizedTotal,
+      paid: normalizedPaid,
+    };
+
+    const nextInvoices = latestStateRef.current.invoices
+      .map(inv => inv.id === id ? { ...inv, ...updatedInvPayload, updatedAt: now } : inv)
+      .sort((a, b) => getRecordTimestamp(b) - getRecordTimestamp(a));
+    latestStateRef.current.invoices = nextInvoices;
+    setInvoices(nextInvoices);
+    try { localStorage.setItem('doctor_tools_invoices', JSON.stringify(nextInvoices)); } catch {}
+
+    // Aggregate stock deltas across quote <-> invoice transitions and duplicate item lines
+    const stockDeltaByItemId = new Map<string, number>();
+    if (!wasQuote) {
+      for (const oldItem of existingInvoice.items) {
+        if (!oldItem.itemId) continue;
+        stockDeltaByItemId.set(oldItem.itemId, (stockDeltaByItemId.get(oldItem.itemId) || 0) + safeNum(oldItem.quantity, 0));
+      }
+    }
+    if (!isQuote) {
+      for (const newItem of invoice.items) {
+        if (!newItem.itemId) continue;
+        stockDeltaByItemId.set(newItem.itemId, (stockDeltaByItemId.get(newItem.itemId) || 0) - safeNum(newItem.quantity, 0));
+      }
+    }
+
+    const qtyUpdates = new Map<string, number>();
+    if (stockDeltaByItemId.size > 0) {
+      const nextInv = latestStateRef.current.inventory.map(inv => {
+        const delta = stockDeltaByItemId.get(inv.id);
+        if (delta && delta !== 0) {
+          const newQty = roundMoney(inv.quantity + delta);
+          qtyUpdates.set(inv.id, newQty);
+          return { ...inv, quantity: newQty, updatedAt: now };
+        }
+        return inv;
       });
+      if (qtyUpdates.size > 0) {
+        latestStateRef.current.inventory = nextInv;
+        setInventory(nextInv);
+        try { localStorage.setItem('doctor_tools_inventory', JSON.stringify(nextInv)); } catch {}
+      }
+    }
 
-      const oldRemaining = existingInvoice.total - existingInvoice.paid;
-      const newRemaining = invoice.total - invoice.paid;
-      if (existingInvoice.customerId && invoice.customerId) {
-        setCustomers(prev => {
-          const updated = prev.map(c => {
-            if (c.id === existingInvoice.customerId && existingInvoice.customerId === invoice.customerId) {
-              return { ...c, balance: c.balance - oldRemaining + newRemaining, updatedAt: now };
-            }
-            if (c.id === existingInvoice.customerId) {
-              return { ...c, balance: c.balance - oldRemaining, updatedAt: now };
-            }
-            if (c.id === invoice.customerId) {
-              return { ...c, balance: c.balance + newRemaining, updatedAt: now };
-            }
-            return c;
-          });
-          try { localStorage.setItem('doctor_tools_customers', JSON.stringify(updated)); } catch {}
-          return updated;
-        });
+    // Aggregate customer balance deltas across quote <-> invoice transitions and customer changes
+    const oldRemaining = wasQuote ? 0 : roundMoney(safeNum(existingInvoice.total, 0) - safeNum(existingInvoice.paid, 0));
+    const newRemaining = isQuote ? 0 : roundMoney(normalizedTotal - normalizedPaid);
+    const custDeltaById = new Map<string, number>();
+    if (existingInvoice.customerId && oldRemaining !== 0) {
+      custDeltaById.set(existingInvoice.customerId, roundMoney((custDeltaById.get(existingInvoice.customerId) || 0) - oldRemaining));
+    }
+    if (invoice.customerId && newRemaining !== 0) {
+      custDeltaById.set(invoice.customerId, roundMoney((custDeltaById.get(invoice.customerId) || 0) + newRemaining));
+    }
+
+    const custBalanceUpdates = new Map<string, number>();
+    if (custDeltaById.size > 0) {
+      const nextCusts = latestStateRef.current.customers.map(c => {
+        const delta = custDeltaById.get(c.id);
+        if (delta && delta !== 0) {
+          const nextBal = roundMoney(c.balance + delta);
+          custBalanceUpdates.set(c.id, nextBal);
+          return { ...c, balance: nextBal, updatedAt: now };
+        }
+        return c;
+      });
+      if (custBalanceUpdates.size > 0) {
+        latestStateRef.current.customers = nextCusts;
+        setCustomers(nextCusts);
+        try { localStorage.setItem('doctor_tools_customers', JSON.stringify(nextCusts)); } catch {}
       }
     }
 
     if (canUseCloud && uid && isValidFirestoreId(id)) {
+      const pendingDeps: Promise<void>[] = [];
+      for (const custId of custBalanceUpdates.keys()) {
+        if (pendingDocWritesRef.current.has(custId)) {
+          pendingDeps.push(pendingDocWritesRef.current.get(custId)!);
+        }
+      }
+
       safeFirestoreOperation(async () => {
+        if (pendingDeps.length > 0) {
+          await Promise.all(pendingDeps);
+        }
         const batch = writeBatch(db);
         const createdAt = existingInvoice.createdAt || now;
         batch.set(
           doc(db, 'users', uid, 'invoices', id),
-          sanitizeInvoicePayload(uid, invoice, existingInvoice.invoiceNumber, createdAt, now),
+          sanitizeInvoicePayload(uid, updatedInvPayload, existingInvoice.invoiceNumber, createdAt, now),
           { merge: true }
         );
 
-        if (!wasQuote && !isQuote) {
-          for (const existingItem of existingInvoice.items) {
-            const currentItem = inventory.find(i => i.id === existingItem.itemId);
-            if (currentItem && isValidFirestoreId(existingItem.itemId)) {
-              const invRef = doc(db, 'users', uid, 'inventory', existingItem.itemId);
-              const newItem = invoice.items.find(i => i.itemId === existingItem.itemId);
-              let newQuantity = currentItem.quantity + existingItem.quantity;
-              if (newItem) newQuantity -= newItem.quantity;
-              batch.update(invRef, { quantity: newQuantity, updatedAt: now });
-            }
+        qtyUpdates.forEach((newQty, itemId) => {
+          if (isValidFirestoreId(itemId)) {
+            batch.update(doc(db, 'users', uid, 'inventory', itemId), { quantity: newQty, updatedAt: now });
           }
-          for (const newItem of invoice.items) {
-            if (!existingInvoice.items.find(i => i.itemId === newItem.itemId)) {
-              const currentItem = inventory.find(i => i.id === newItem.itemId);
-              if (currentItem && isValidFirestoreId(newItem.itemId)) {
-                const invRef = doc(db, 'users', uid, 'inventory', newItem.itemId);
-                batch.update(invRef, { quantity: currentItem.quantity - newItem.quantity, updatedAt: now });
-              }
-            }
-          }
+        });
 
-          const oldRemaining = existingInvoice.total - existingInvoice.paid;
-          const newRemaining = invoice.total - invoice.paid;
-          
-          if (existingInvoice.customerId && invoice.customerId) {
-            if (existingInvoice.customerId === invoice.customerId) {
-              const cust = customers.find(c => c.id === existingInvoice.customerId);
-              if (cust && isValidFirestoreId(existingInvoice.customerId)) {
-                batch.update(doc(db, 'users', uid, 'customers', existingInvoice.customerId), { balance: cust.balance - oldRemaining + newRemaining, updatedAt: now });
-              }
-            } else {
-              const oldCust = customers.find(c => c.id === existingInvoice.customerId);
-              if (oldCust && isValidFirestoreId(existingInvoice.customerId)) {
-                batch.update(doc(db, 'users', uid, 'customers', existingInvoice.customerId), { balance: oldCust.balance - oldRemaining, updatedAt: now });
-              }
-
-              const newCust = customers.find(c => c.id === invoice.customerId);
-              if (newCust && isValidFirestoreId(invoice.customerId)) {
-                batch.update(doc(db, 'users', uid, 'customers', invoice.customerId), { balance: newCust.balance + newRemaining, updatedAt: now });
-              }
-            }
+        custBalanceUpdates.forEach((nextBal, custId) => {
+          if (isValidFirestoreId(custId)) {
+            batch.update(doc(db, 'users', uid, 'customers', custId), { balance: nextBal, updatedAt: now });
           }
-        }
+        });
 
         await batch.commit();
       }, `users/${uid}/invoices/${id}`, OperationType.UPDATE);
     }
-  }, [canUseCloud, customers, inventory, invoices, uid]);
+  }, [canUseCloud, safeFirestoreOperation, uid]);
 
   const deleteInvoice = useCallback(async (id: string) => {
-    const invToDelete = invoices.find(inv => inv.id === id);
+    const invToDelete = latestStateRef.current.invoices.find(inv => inv.id === id);
     if (!invToDelete) return;
 
     const now = Date.now();
-    setInvoices(prev => {
-      const updated = prev.filter(inv => inv.id !== id);
-      try { localStorage.setItem('doctor_tools_invoices', JSON.stringify(updated)); } catch {}
-      return updated;
-    });
+    const nextInvoices = latestStateRef.current.invoices.filter(inv => inv.id !== id);
+    latestStateRef.current.invoices = nextInvoices;
+    setInvoices(nextInvoices);
+    try { localStorage.setItem('doctor_tools_invoices', JSON.stringify(nextInvoices)); } catch {}
+
+    const qtyUpdates = new Map<string, number>();
+    let targetCustomerUpdate: { id: string; balance: number } | null = null;
 
     if (!invToDelete.isQuote) {
-      setInventory(prev => {
-        const updated = prev.map(inv => {
-          const sold = invToDelete.items.find(it => it.itemId === inv.id);
-          if (sold) {
-            return { ...inv, quantity: inv.quantity + sold.quantity, updatedAt: now };
+      const soldByItemId = new Map<string, number>();
+      for (const it of invToDelete.items) {
+        if (!it.itemId) continue;
+        soldByItemId.set(it.itemId, (soldByItemId.get(it.itemId) || 0) + safeNum(it.quantity, 0));
+      }
+
+      if (soldByItemId.size > 0) {
+        const nextInv = latestStateRef.current.inventory.map(inv => {
+          const soldQty = soldByItemId.get(inv.id);
+          if (soldQty) {
+            const newQty = roundMoney(inv.quantity + soldQty);
+            qtyUpdates.set(inv.id, newQty);
+            return { ...inv, quantity: newQty, updatedAt: now };
           }
           return inv;
         });
-        try { localStorage.setItem('doctor_tools_inventory', JSON.stringify(updated)); } catch {}
-        return updated;
-      });
+        latestStateRef.current.inventory = nextInv;
+        setInventory(nextInv);
+        try { localStorage.setItem('doctor_tools_inventory', JSON.stringify(nextInv)); } catch {}
+      }
 
-      const remaining = invToDelete.total - invToDelete.paid;
+      const remaining = roundMoney(safeNum(invToDelete.total, 0) - safeNum(invToDelete.paid, 0));
       if (remaining !== 0 && invToDelete.customerId) {
-        setCustomers(prev => {
-          const updated = prev.map(c => {
-            if (c.id === invToDelete.customerId) {
-              return { ...c, balance: c.balance - remaining, updatedAt: now };
-            }
-            return c;
-          });
-          try { localStorage.setItem('doctor_tools_customers', JSON.stringify(updated)); } catch {}
-          return updated;
+        const nextCusts = latestStateRef.current.customers.map(c => {
+          if (c.id === invToDelete.customerId) {
+            const nextBal = roundMoney(c.balance - remaining);
+            targetCustomerUpdate = { id: c.id, balance: nextBal };
+            return { ...c, balance: nextBal, updatedAt: now };
+          }
+          return c;
         });
+        latestStateRef.current.customers = nextCusts;
+        setCustomers(nextCusts);
+        try { localStorage.setItem('doctor_tools_customers', JSON.stringify(nextCusts)); } catch {}
       }
     }
 
@@ -1908,103 +2102,137 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
         batch.delete(doc(db, 'users', uid, 'invoices', id));
 
         if (!invToDelete.isQuote) {
-          for (const soldItem of invToDelete.items) {
-            const currentItem = inventory.find(i => i.id === soldItem.itemId);
-            if (currentItem && isValidFirestoreId(soldItem.itemId)) {
-              const invRef = doc(db, 'users', uid, 'inventory', soldItem.itemId);
-              batch.update(invRef, { quantity: currentItem.quantity + soldItem.quantity, updatedAt: now });
+          qtyUpdates.forEach((newQty, itemId) => {
+            if (isValidFirestoreId(itemId)) {
+              batch.update(doc(db, 'users', uid, 'inventory', itemId), { quantity: newQty, updatedAt: now });
             }
-          }
+          });
 
-          const remaining = invToDelete.total - invToDelete.paid;
-          if (remaining !== 0 && invToDelete.customerId && isValidFirestoreId(invToDelete.customerId)) {
-            const cust = customers.find(c => c.id === invToDelete.customerId);
-            if (cust) {
-              batch.update(doc(db, 'users', uid, 'customers', invToDelete.customerId), { balance: cust.balance - remaining, updatedAt: now });
-            }
+          if (targetCustomerUpdate && isValidFirestoreId(targetCustomerUpdate.id)) {
+            batch.update(doc(db, 'users', uid, 'customers', targetCustomerUpdate.id), {
+              balance: targetCustomerUpdate.balance,
+              updatedAt: now
+            });
           }
         }
 
         await batch.commit();
       }, `users/${uid}/invoices/${id}`, OperationType.DELETE);
     }
-  }, [canUseCloud, customers, inventory, invoices, uid]);
+  }, [canUseCloud, safeFirestoreOperation, uid]);
 
   const createPurchase = useCallback(async (purchase: Omit<PurchaseOrder, 'id'>) => {
     const now = Date.now();
     const newRef = canUseCloud && uid ? doc(collection(db, 'users', uid, 'purchases')) : null;
     const newId = newRef ? newRef.id : makeLocalDocId('pur');
 
+    const normalizedTotal = roundMoney(safeNum(purchase.total, 0));
+    const normalizedPaid = roundMoney(safeNum(purchase.paid, 0));
+
     const newPur: PurchaseOrder = {
       ...purchase,
+      total: normalizedTotal,
+      paid: normalizedPaid,
       id: newId,
       createdAt: now,
       updatedAt: now
     };
 
-    setPurchases(prev => {
-      const updated = [newPur, ...prev].sort((a, b) => new Date(b.date || 0).getTime() - new Date(a.date || 0).getTime());
-      try { localStorage.setItem('doctor_tools_purchases', JSON.stringify(updated)); } catch {}
-      return updated;
-    });
+    const nextPurchases = [newPur, ...latestStateRef.current.purchases].sort((a, b) => getRecordTimestamp(b) - getRecordTimestamp(a));
+    latestStateRef.current.purchases = nextPurchases;
+    setPurchases(nextPurchases);
+    try { localStorage.setItem('doctor_tools_purchases', JSON.stringify(nextPurchases)); } catch {}
 
-    setInventory(prev => {
-      const updated = prev.map(inv => {
-        const purItem = purchase.items.find(it => it.itemId === inv.id);
-        if (purItem) {
-          return { ...inv, quantity: inv.quantity + purItem.quantity, purchasePrice: purItem.price, updatedAt: now };
-        }
-        return inv;
-      });
-      try { localStorage.setItem('doctor_tools_inventory', JSON.stringify(updated)); } catch {}
-      return updated;
-    });
-
-    const remaining = purchase.total - purchase.paid;
-    if (remaining !== 0) {
-      setSuppliers(prev => {
-        const updated = prev.map(s => {
-          if (s.id === purchase.supplierId) {
-            return { ...s, balance: s.balance + remaining, updatedAt: now };
-          }
-          return s;
-        });
-        try { localStorage.setItem('doctor_tools_suppliers', JSON.stringify(updated)); } catch {}
-        return updated;
+    const purchasedByItemId = new Map<string, { qty: number; price: number }>();
+    for (const it of purchase.items) {
+      if (!it.itemId) continue;
+      const existing = purchasedByItemId.get(it.itemId);
+      purchasedByItemId.set(it.itemId, {
+        qty: (existing?.qty || 0) + safeNum(it.quantity, 0),
+        price: safeNum(it.price, 0),
       });
     }
 
-    if (canUseCloud && uid && newRef) {
-      safeFirestoreOperation(async () => {
-        const batch = writeBatch(db);
-        batch.set(newRef, sanitizePurchasePayload(uid, purchase, now, now));
-        
-        for (const purItem of purchase.items) {
-          const currentItem = inventory.find(i => i.id === purItem.itemId);
-          if (currentItem && isValidFirestoreId(purItem.itemId)) {
-            const invRef = doc(db, 'users', uid, 'inventory', purItem.itemId);
-            batch.update(invRef, { quantity: currentItem.quantity + purItem.quantity, purchasePrice: purItem.price, updatedAt: now });
-          }
+    const invUpdates = new Map<string, { quantity: number; purchasePrice: number }>();
+    if (purchasedByItemId.size > 0) {
+      const nextInv = latestStateRef.current.inventory.map(inv => {
+        const purItem = purchasedByItemId.get(inv.id);
+        if (purItem) {
+          const newQty = roundMoney(inv.quantity + purItem.qty);
+          invUpdates.set(inv.id, { quantity: newQty, purchasePrice: purItem.price });
+          return { ...inv, quantity: newQty, purchasePrice: purItem.price, updatedAt: now };
         }
+        return inv;
+      });
+      latestStateRef.current.inventory = nextInv;
+      setInventory(nextInv);
+      try { localStorage.setItem('doctor_tools_inventory', JSON.stringify(nextInv)); } catch {}
+    }
 
-        if (remaining !== 0 && isValidFirestoreId(purchase.supplierId)) {
-          const sup = suppliers.find(s => s.id === purchase.supplierId);
-          if (sup) {
-            batch.update(doc(db, 'users', uid, 'suppliers', purchase.supplierId), { balance: sup.balance + remaining, updatedAt: now });
+    const remaining = roundMoney(normalizedTotal - normalizedPaid);
+    let targetSupplierUpdate: { id: string; balance: number } | null = null;
+    if (remaining !== 0 && purchase.supplierId) {
+      const nextSups = latestStateRef.current.suppliers.map(s => {
+        if (s.id === purchase.supplierId) {
+          const nextBal = roundMoney(s.balance + remaining);
+          targetSupplierUpdate = { id: s.id, balance: nextBal };
+          return { ...s, balance: nextBal, updatedAt: now };
+        }
+        return s;
+      });
+      latestStateRef.current.suppliers = nextSups;
+      setSuppliers(nextSups);
+      try { localStorage.setItem('doctor_tools_suppliers', JSON.stringify(nextSups)); } catch {}
+    }
+
+    if (canUseCloud && uid && newRef) {
+      const pendingDeps: Promise<void>[] = [];
+      for (const itemId of invUpdates.keys()) {
+        if (pendingDocWritesRef.current.has(itemId)) {
+          pendingDeps.push(pendingDocWritesRef.current.get(itemId)!);
+        }
+      }
+      if (targetSupplierUpdate && pendingDocWritesRef.current.has(targetSupplierUpdate.id)) {
+        pendingDeps.push(pendingDocWritesRef.current.get(targetSupplierUpdate.id)!);
+      }
+
+      safeFirestoreOperation(async () => {
+        if (pendingDeps.length > 0) {
+          await Promise.all(pendingDeps);
+        }
+        const batch = writeBatch(db);
+        batch.set(newRef, sanitizePurchasePayload(uid, newPur, now, now));
+        
+        invUpdates.forEach((upd, itemId) => {
+          if (isValidFirestoreId(itemId)) {
+            batch.update(doc(db, 'users', uid, 'inventory', itemId), {
+              quantity: upd.quantity,
+              purchasePrice: upd.purchasePrice,
+              updatedAt: now
+            });
           }
+        });
+
+        if (targetSupplierUpdate && isValidFirestoreId(targetSupplierUpdate.id)) {
+          batch.update(doc(db, 'users', uid, 'suppliers', targetSupplierUpdate.id), {
+            balance: targetSupplierUpdate.balance,
+            updatedAt: now
+          });
         }
         
         await batch.commit();
       }, `users/${uid}/purchases/${newId}`, OperationType.CREATE);
     }
-  }, [canUseCloud, inventory, suppliers, uid]);
+  }, [canUseCloud, safeFirestoreOperation, uid]);
 
   const recordCustomerPayment = useCallback(async (customerId: string, amount: number, customDate?: string) => {
-    if (amount <= 0) return;
+    const cleanAmount = roundMoney(safeNum(amount, 0));
+    if (cleanAmount <= 0) return;
     const now = Date.now();
     const parsedDate = parseFlexibleDate(customDate);
     const effectiveDate = (parsedDate ?? new Date(now)).toISOString();
-    const invoiceNumber = `PAY-${1000 + invoices.length + 1}`;
+    const currentInvoices = latestStateRef.current.invoices;
+    const invoiceNumber = getNextSequentialNumber('PAY', currentInvoices.map(i => i.invoiceNumber));
     const newRef = canUseCloud && uid ? doc(collection(db, 'users', uid, 'invoices')) : null;
     const newId = newRef ? newRef.id : makeLocalDocId('pay');
 
@@ -2015,30 +2243,43 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
       customerId,
       items: [],
       total: 0,
-      paid: amount,
+      paid: cleanAmount,
       createdAt: now,
       updatedAt: now
     };
 
-    setInvoices(prev => {
-      const updated = [newPayInv, ...prev].sort((a, b) => new Date(b.date || 0).getTime() - new Date(a.date || 0).getTime());
-      try { localStorage.setItem('doctor_tools_invoices', JSON.stringify(updated)); } catch {}
-      return updated;
+    const nextInvoices = [newPayInv, ...currentInvoices].sort((a, b) => getRecordTimestamp(b) - getRecordTimestamp(a));
+    latestStateRef.current.invoices = nextInvoices;
+    setInvoices(nextInvoices);
+    try { localStorage.setItem('doctor_tools_invoices', JSON.stringify(nextInvoices)); } catch {}
+
+    let targetCustomerUpdate: { id: string; balance: number } | null = null;
+    const nextCusts = latestStateRef.current.customers.map(c => {
+      if (c.id === customerId) {
+        const nextBal = roundMoney(c.balance - cleanAmount);
+        targetCustomerUpdate = { id: c.id, balance: nextBal };
+        return { ...c, balance: nextBal, updatedAt: now };
+      }
+      return c;
     });
-    setCustomers(prev => {
-      const updated = prev.map(c => c.id === customerId ? { ...c, balance: c.balance - amount, updatedAt: now } : c);
-      try { localStorage.setItem('doctor_tools_customers', JSON.stringify(updated)); } catch {}
-      return updated;
-    });
+    latestStateRef.current.customers = nextCusts;
+    setCustomers(nextCusts);
+    try { localStorage.setItem('doctor_tools_customers', JSON.stringify(nextCusts)); } catch {}
 
     if (canUseCloud && uid && newRef) {
+      const pendingDep = pendingDocWritesRef.current.get(customerId);
       safeFirestoreOperation(async () => {
+        if (pendingDep) {
+          await pendingDep;
+        }
         const batch = writeBatch(db);
         batch.set(newRef, sanitizeInvoicePayload(uid, newPayInv, invoiceNumber, now, now));
 
-        const cust = customers.find(c => c.id === customerId);
-        if (cust && isValidFirestoreId(customerId)) {
-          batch.update(doc(db, 'users', uid, 'customers', customerId), { balance: cust.balance - amount, updatedAt: now });
+        if (targetCustomerUpdate && isValidFirestoreId(targetCustomerUpdate.id)) {
+          batch.update(doc(db, 'users', uid, 'customers', targetCustomerUpdate.id), {
+            balance: targetCustomerUpdate.balance,
+            updatedAt: now
+          });
         }
 
         await batch.commit();
@@ -2046,10 +2287,11 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     }
 
     return newId;
-  }, [canUseCloud, customers, invoices.length, uid]);
+  }, [canUseCloud, safeFirestoreOperation, uid]);
 
   const recordSupplierPayment = useCallback(async (supplierId: string, amount: number, customDate?: string) => {
-    if (amount <= 0) return;
+    const cleanAmount = roundMoney(safeNum(amount, 0));
+    if (cleanAmount <= 0) return;
     const now = Date.now();
     const parsedDate = parseFlexibleDate(customDate);
     const effectiveDate = (parsedDate ?? new Date(now)).toISOString();
@@ -2062,36 +2304,49 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
       supplierId,
       items: [],
       total: 0,
-      paid: amount,
+      paid: cleanAmount,
       createdAt: now,
       updatedAt: now
     };
 
-    setPurchases(prev => {
-      const updated = [newPayPur, ...prev].sort((a, b) => new Date(b.date || 0).getTime() - new Date(a.date || 0).getTime());
-      try { localStorage.setItem('doctor_tools_purchases', JSON.stringify(updated)); } catch {}
-      return updated;
+    const nextPurchases = [newPayPur, ...latestStateRef.current.purchases].sort((a, b) => getRecordTimestamp(b) - getRecordTimestamp(a));
+    latestStateRef.current.purchases = nextPurchases;
+    setPurchases(nextPurchases);
+    try { localStorage.setItem('doctor_tools_purchases', JSON.stringify(nextPurchases)); } catch {}
+
+    let targetSupplierUpdate: { id: string; balance: number } | null = null;
+    const nextSups = latestStateRef.current.suppliers.map(s => {
+      if (s.id === supplierId) {
+        const nextBal = roundMoney(s.balance - cleanAmount);
+        targetSupplierUpdate = { id: s.id, balance: nextBal };
+        return { ...s, balance: nextBal, updatedAt: now };
+      }
+      return s;
     });
-    setSuppliers(prev => {
-      const updated = prev.map(s => s.id === supplierId ? { ...s, balance: s.balance - amount, updatedAt: now } : s);
-      try { localStorage.setItem('doctor_tools_suppliers', JSON.stringify(updated)); } catch {}
-      return updated;
-    });
+    latestStateRef.current.suppliers = nextSups;
+    setSuppliers(nextSups);
+    try { localStorage.setItem('doctor_tools_suppliers', JSON.stringify(nextSups)); } catch {}
 
     if (canUseCloud && uid && newRef) {
+      const pendingDep = pendingDocWritesRef.current.get(supplierId);
       safeFirestoreOperation(async () => {
+        if (pendingDep) {
+          await pendingDep;
+        }
         const batch = writeBatch(db);
         batch.set(newRef, sanitizePurchasePayload(uid, newPayPur, now, now));
 
-        const sup = suppliers.find(s => s.id === supplierId);
-        if (sup && isValidFirestoreId(supplierId)) {
-          batch.update(doc(db, 'users', uid, 'suppliers', supplierId), { balance: sup.balance - amount, updatedAt: now });
+        if (targetSupplierUpdate && isValidFirestoreId(targetSupplierUpdate.id)) {
+          batch.update(doc(db, 'users', uid, 'suppliers', targetSupplierUpdate.id), {
+            balance: targetSupplierUpdate.balance,
+            updatedAt: now
+          });
         }
 
         await batch.commit();
       }, `users/${uid}/purchases/${newId}`, OperationType.CREATE);
     }
-  }, [canUseCloud, suppliers, uid]);
+  }, [canUseCloud, safeFirestoreOperation, uid]);
 
   const markAllNotificationsRead = useCallback(async () => {
     const now = Date.now();
@@ -2754,6 +3009,10 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     recordSupplierPayment,
     markAllNotificationsRead,
     updateBusinessProfile,
+    autoBackupEnabled,
+    setAutoBackupEnabled,
+    lastAutoBackupAt,
+    triggerAutoBackupDownload,
     exportFullBackup,
     restoreFullBackup,
     resetAllSystemData
@@ -2795,6 +3054,10 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     recordSupplierPayment,
     markAllNotificationsRead,
     updateBusinessProfile,
+    autoBackupEnabled,
+    setAutoBackupEnabled,
+    lastAutoBackupAt,
+    triggerAutoBackupDownload,
     exportFullBackup,
     restoreFullBackup,
     resetAllSystemData

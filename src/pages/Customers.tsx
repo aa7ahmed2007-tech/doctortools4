@@ -6,7 +6,13 @@ import { captureElementToCanvas, canvasToBlobAsync } from '../utils/canvasCaptur
 import ConfirmDeleteModal from '../components/ConfirmDeleteModal';
 import DateTimeField from '../components/DateTimeField';
 import InvoicePrint from '../components/InvoicePrint';
-import { toDateTimeLocalValue, fromDateTimeLocalValue, formatArabicDateTime, getRecordTimestamp } from '../utils/dateTime';
+import { toDateTimeLocalValue, fromDateTimeLocalValue, formatArabicDateTime, getRecordTimestamp, parseFlexibleTimestamp } from '../utils/dateTime';
+import { formatWhatsAppPhone } from '../utils/whatsapp';
+
+const roundMoney = (val: number): number => {
+  const rounded = Math.round((Number(val) || 0) * 100) / 100;
+  return Object.is(rounded, -0) ? 0 : rounded;
+};
 
 export default function Customers() {
   const { customers, invoices, inventory, addCustomer, updateCustomer, deleteCustomer, recordCustomerPayment, businessProfile } = useAppData();
@@ -14,11 +20,20 @@ export default function Customers() {
   
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [editingCustomer, setEditingCustomer] = useState<Customer | null>(null);
-  const [selectedCustomer, setSelectedCustomer] = useState<Customer | null>(null);
+  const [selectedCustomerState, setSelectedCustomer] = useState<Customer | null>(null);
+  const selectedCustomer = useMemo(
+    () => (selectedCustomerState ? customers.find(c => c.id === selectedCustomerState.id) ?? selectedCustomerState : null),
+    [customers, selectedCustomerState]
+  );
   
-  const [paymentCustomer, setPaymentCustomer] = useState<Customer | null>(null);
+  const [paymentCustomerState, setPaymentCustomer] = useState<Customer | null>(null);
+  const paymentCustomer = useMemo(
+    () => (paymentCustomerState ? customers.find(c => c.id === paymentCustomerState.id) ?? paymentCustomerState : null),
+    [customers, paymentCustomerState]
+  );
   const [paymentAmount, setPaymentAmount] = useState<number | ''>('');
   const [paymentDate, setPaymentDate] = useState<string>(() => toDateTimeLocalValue());
+  const [isSubmittingPayment, setIsSubmittingPayment] = useState(false);
   const [isGeneratingImage, setIsGeneratingImage] = useState(false);
   const [printingVoucherId, setPrintingVoucherId] = useState<string | null>(null);
   const [isExportingVoucher, setIsExportingVoucher] = useState(false);
@@ -108,14 +123,24 @@ export default function Customers() {
 
   const handlePayment = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (paymentCustomer && paymentAmount) {
-      const createdId = await recordCustomerPayment(paymentCustomer.id, Number(paymentAmount), fromDateTimeLocalValue(paymentDate));
+    if (isSubmittingPayment) return;
+    const numericAmount = Number(paymentAmount);
+    if (!paymentCustomer || !Number.isFinite(numericAmount) || numericAmount <= 0) return;
+
+    setIsSubmittingPayment(true);
+    try {
+      const createdId = await recordCustomerPayment(paymentCustomer.id, numericAmount, fromDateTimeLocalValue(paymentDate));
       setPaymentCustomer(null);
       setPaymentAmount('');
       setPaymentDate(toDateTimeLocalValue());
       if (createdId) {
         setPrintingVoucherId(createdId);
       }
+    } catch (err: any) {
+      console.error(err);
+      alert('حدث خطأ أثناء تسجيل السداد: ' + (err?.message || String(err)));
+    } finally {
+      setIsSubmittingPayment(false);
     }
   };
 
@@ -168,39 +193,27 @@ export default function Customers() {
   };
 
   const getCustomerTransactions = (customerId: string) => {
-    return invoices.filter(inv => inv.customerId === customerId);
+    return invoices.filter(inv => inv.customerId === customerId && !inv.isQuote);
   };
 
   const ledgerEntries = useMemo(() => {
     if (!selectedCustomer) return [];
 
-    const transactions = [...getCustomerTransactions(selectedCustomer.id)].sort(
-      (a, b) => new Date(a.date).getTime() - new Date(b.date).getTime()
-    );
+    const transactions = [...getCustomerTransactions(selectedCustomer.id)].sort((a, b) => {
+      const diff = parseFlexibleTimestamp(a.date) - parseFlexibleTimestamp(b.date);
+      if (diff !== 0) return diff;
+      return parseFlexibleTimestamp(a.createdAt) - parseFlexibleTimestamp(b.createdAt);
+    });
 
-    let netChange = transactions.reduce((acc, inv) => acc + (inv.total - inv.paid), 0);
-    const initialBalance = selectedCustomer.balance - netChange;
+    const netChange = roundMoney(
+      transactions.reduce((acc, inv) => acc + ((inv.total || 0) - (inv.paid || 0)), 0)
+    );
+    const initialBalance = roundMoney((selectedCustomer.balance || 0) - netChange);
 
     let currentBalance = initialBalance;
     const entries = [];
 
-    // Formatter helper for customer registration/creation date
-    const getFormattedDate = (dateVal: any) => {
-      if (!dateVal) return '-';
-      try {
-        if (typeof dateVal === 'object' && dateVal.seconds) {
-          return new Date(dateVal.seconds * 1000).toLocaleDateString('ar-EG');
-        }
-        if (typeof dateVal.toDate === 'function') {
-          return dateVal.toDate().toLocaleDateString('ar-EG');
-        }
-        return new Date(dateVal).toLocaleDateString('ar-EG');
-      } catch (e) {
-        return '-';
-      }
-    };
-
-    if (initialBalance !== 0 || transactions.length === 0) {
+    if (Math.abs(initialBalance) > 0.005 || transactions.length === 0) {
       entries.push({
         id: 'initial',
         date: formatArabicDateTime(selectedCustomer.date || selectedCustomer.createdAt),
@@ -214,10 +227,10 @@ export default function Customers() {
 
     transactions.forEach(inv => {
       const isPayment = inv.items.length === 0;
-      const debit = inv.total;
-      const credit = inv.paid;
+      const debit = roundMoney(inv.total || 0);
+      const credit = roundMoney(inv.paid || 0);
       
-      currentBalance += (debit - credit);
+      currentBalance = roundMoney(currentBalance + (debit - credit));
 
       let invoiceDetails = '';
       if (!isPayment && inv.items.length > 0) {
@@ -313,12 +326,7 @@ export default function Customers() {
         try {
           const textMsg = `مرحباً بك،\nمرفق كشف حساب تفصيلي خاص بك.`;
           
-          let phone = selectedCustomer.phone;
-          if (phone.startsWith('0')) {
-              phone = '2' + phone.substring(1);
-          } else if (!phone.startsWith('2')) {
-              phone = '2' + phone;
-          }
+          const phone = formatWhatsAppPhone(selectedCustomer.phone);
 
           const waUrl = `https://wa.me/${phone}?text=${encodeURIComponent(textMsg)}`;
 
@@ -522,7 +530,7 @@ export default function Customers() {
 
                       {customer.phone && (
                         <a
-                          href={`https://wa.me/2${customer.phone.startsWith('0') ? customer.phone.substring(1) : customer.phone}`}
+                          href={`https://wa.me/${formatWhatsAppPhone(customer.phone)}`}
                           target="_blank"
                           rel="noopener noreferrer"
                           className="p-1.5 bg-emerald-500/10 border border-emerald-500/20 text-emerald-700 dark:text-emerald-400 rounded-lg hover:bg-emerald-500/20 transition-colors cursor-pointer flex items-center justify-center"
@@ -623,7 +631,7 @@ export default function Customers() {
                           </button>
                           {customer.phone && (
                             <a
-                              href={`https://wa.me/2${customer.phone.startsWith('0') ? customer.phone.substring(1) : customer.phone}`}
+                              href={`https://wa.me/${formatWhatsAppPhone(customer.phone)}`}
                               target="_blank"
                               rel="noopener noreferrer"
                               onClick={(e) => e.stopPropagation()}
@@ -850,10 +858,11 @@ export default function Customers() {
                   <input 
                     required 
                     type="number" 
-                    min="1"
+                    min="0.01"
+                    step="any"
                     max={paymentCustomer.balance}
                     value={paymentAmount} 
-                    onChange={e => setPaymentAmount(Number(e.target.value))} 
+                    onChange={e => setPaymentAmount(e.target.value === '' ? '' : Number(e.target.value))} 
                     className="w-full border border-[#D4E1F5] dark:border-[#2E284A] bg-white dark:bg-[#181429] text-[#0A041A] dark:text-[#F4F7FF] rounded-xl px-4 py-3 text-lg font-bold flex-1 text-left focus:ring-2 focus:ring-[#5496FA]/25 focus:border-[#5496FA] focus:outline-none tabular-nums" 
                     dir="ltr"
                   />
@@ -869,11 +878,11 @@ export default function Customers() {
               />
 
               <div className="pt-4 flex justify-end gap-3 mt-2">
-                <button type="button" onClick={() => setPaymentCustomer(null)} className="px-4 py-2.5 text-sm font-bold text-[#47516B] dark:text-[#A1ABCA] bg-[#F5F8FF] dark:bg-[#181429] border border-[#E1EAF8] dark:border-[#2E284A] rounded-xl hover:bg-[#EEF4FE] dark:hover:bg-[#201B36] cursor-pointer">
+                <button type="button" disabled={isSubmittingPayment} onClick={() => setPaymentCustomer(null)} className="px-4 py-2.5 text-sm font-bold text-[#47516B] dark:text-[#A1ABCA] bg-[#F5F8FF] dark:bg-[#181429] border border-[#E1EAF8] dark:border-[#2E284A] rounded-xl hover:bg-[#EEF4FE] dark:hover:bg-[#201B36] cursor-pointer disabled:opacity-60">
                   إلغاء
                 </button>
-                <button type="submit" className="px-6 py-2.5 text-sm font-bold text-white bg-[#5496FA] rounded-xl hover:bg-[#3B82F6] cursor-pointer shadow-sm shadow-[#5496FA]/25">
-                  تأكيد السداد
+                <button type="submit" disabled={isSubmittingPayment} className="px-6 py-2.5 text-sm font-bold text-white bg-[#5496FA] rounded-xl hover:bg-[#3B82F6] cursor-pointer shadow-sm shadow-[#5496FA]/25 disabled:opacity-60 disabled:cursor-wait">
+                  {isSubmittingPayment ? 'جاري التسجيل...' : 'تأكيد السداد'}
                 </button>
               </div>
             </form>
@@ -907,6 +916,7 @@ export default function Customers() {
                 <label className="text-xs font-bold text-[#47516B] dark:text-[#A1ABCA]">الرصيد الإفتتاحي (ج.م)</label>
                 <input 
                   type="number" 
+                  step="any"
                   placeholder="0"
                   value={newCustomer.balance} 
                   onChange={e => setNewCustomer({...newCustomer, balance: e.target.value === '' ? '' : Number(e.target.value)})} 

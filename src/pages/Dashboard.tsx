@@ -5,7 +5,7 @@ import { Link } from 'react-router-dom';
 import { formatArabicDateTime, parseFlexibleDate } from '../utils/dateTime';
 
 export default function Dashboard() {
-  const { inventory, invoices, customers, businessProfile } = useAppData();
+  const { inventory, invoices, customers, businessProfile, lastAutoBackupAt, autoBackupEnabled } = useAppData();
 
   const customerMap = useMemo(() => {
     const map = new Map<string, string>();
@@ -34,7 +34,9 @@ export default function Dashboard() {
         invDate.getDate() === todayDate
       ) {
         sales += inv.total || 0;
-        debt += ((inv.total || 0) - (inv.paid || 0));
+        if ((inv.total || 0) > 0) {
+          debt += Math.max(0, (inv.total || 0) - (inv.paid || 0));
+        }
         cash += inv.paid || 0;
       }
     }
@@ -50,12 +52,16 @@ export default function Dashboard() {
     }
 
     const recent = invoices.slice(0, 5);
+    const roundMoney = (val: number) => {
+      const r = Math.round(val * 100) / 100;
+      return Object.is(r, -0) ? 0 : r;
+    };
 
     return {
-      todaySales: sales,
-      todayDebt: debt,
-      todayCash: cash,
-      allTimeDebt: totalCustomerDebt,
+      todaySales: roundMoney(sales),
+      todayDebt: roundMoney(debt),
+      todayCash: roundMoney(cash),
+      allTimeDebt: roundMoney(totalCustomerDebt),
       lowStockCount: lowStock,
       recentInvoices: recent
     };
@@ -76,21 +82,14 @@ export default function Dashboard() {
               مرحباً بك في {businessProfile?.name || 'Doctor Tools'}
            </h2>
            <p className="text-[#A1ABCA] text-sm md:text-base">{businessProfile?.description || 'نظام متكامل لإدارة قطع غيار السيارات والعدد والأدوات'}</p>
-           {(() => {
-             try {
-               const ts = localStorage.getItem('doctor_tools_last_auto_backup_at');
-               if (!ts) return null;
-               const formatted = new Date(ts).toLocaleString('ar-EG', { dateStyle: 'short', timeStyle: 'short' });
-               return (
-                 <div className="mt-2.5 inline-flex items-center gap-1.5 bg-[#181429] border border-[#2B2544] px-3 py-1.5 rounded-lg text-xs font-bold text-[#FAB55A]">
-                   <span>آخر نسخة احتياطية تلقائية:</span>
-                   <span dir="ltr" className="tabular-nums">{formatted}</span>
-                 </div>
-               );
-             } catch {
-               return null;
-             }
-           })()}
+           {lastAutoBackupAt && (
+             <div className="mt-2.5 inline-flex items-center gap-1.5 bg-[#181429] border border-[#2B2544] px-3 py-1.5 rounded-lg text-xs font-bold text-[#FAB55A]">
+               <span>{autoBackupEnabled ? 'آخر نسخة تلقائية (كل 12 ساعة):' : 'آخر نسخة احتياطية تلقائية:'}</span>
+               <span dir="ltr" className="tabular-nums">
+                 {new Date(lastAutoBackupAt).toLocaleString('ar-EG', { dateStyle: 'short', timeStyle: 'short' })}
+               </span>
+             </div>
+           )}
         </div>
         <div className="flex gap-3 w-full md:w-auto relative z-10 shrink-0">
            <Link to="/inventory" className="flex-1 md:flex-none justify-center bg-[#181429] border border-[#2B2544] text-white px-5 py-3 rounded-xl font-bold text-sm flex items-center gap-2 hover:bg-[#201B36] transition-colors whitespace-nowrap">
