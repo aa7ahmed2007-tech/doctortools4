@@ -4,13 +4,14 @@ import { useAppData } from '@/src/context/AppDataContext';
 import { useTheme } from '@/src/context/ThemeContext';
 
 export default function Header({ onMenuClick }: { onMenuClick?: () => void, isMobileMenuOpen?: boolean }) {
-  const { notifications, markAllNotificationsRead, syncStatus, syncNow } = useAppData();
+  const { notifications, markAllNotificationsRead, syncStatus, lastSyncError, syncNow } = useAppData();
   const { isDarkMode, toggleDarkMode } = useTheme();
   const [showNotifications, setShowNotifications] = useState(false);
   const [isSyncingManual, setIsSyncingManual] = useState(false);
   const unreadCount = notifications.filter(n => !n.read).length;
 
   const isBusy = isSyncingManual || syncStatus === 'syncing';
+  const hasSyncError = syncStatus === 'error';
 
   const handleManualRefresh = async () => {
     if (isBusy) return;
@@ -38,11 +39,14 @@ export default function Header({ onMenuClick }: { onMenuClick?: () => void, isMo
       <div className="flex items-center gap-2 sm:gap-3">
         <button
           onClick={handleManualRefresh}
-          title="تحديث البيانات"
-          aria-label="تحديث البيانات"
-          className="p-2 text-[#47516B] dark:text-[#A1ABCA] hover:text-[#2E74E8] dark:hover:text-[#5496FA] hover:bg-[#EEF4FE] dark:hover:bg-[#181429] rounded-xl cursor-pointer transition-colors border border-transparent hover:border-[#D4E1F5] dark:hover:border-[#2E284A] bg-transparent flex items-center justify-center"
+          title={hasSyncError ? `تعذر المزامنة - اضغط لإعادة المحاولة${lastSyncError ? ` (${lastSyncError})` : ''}` : 'مزامنة وتحديث البيانات السحابية'}
+          aria-label="مزامنة وتحديث البيانات السحابية"
+          className="relative p-2 text-[#47516B] dark:text-[#A1ABCA] hover:text-[#2E74E8] dark:hover:text-[#5496FA] hover:bg-[#EEF4FE] dark:hover:bg-[#181429] rounded-xl cursor-pointer transition-colors border border-transparent hover:border-[#D4E1F5] dark:hover:border-[#2E284A] bg-transparent flex items-center justify-center"
         >
-          <RefreshCw className={`w-4 h-4 ${isBusy ? 'animate-spin text-[#2E74E8] dark:text-[#5496FA]' : ''}`} />
+          <RefreshCw className={`w-4 h-4 ${isBusy ? 'animate-spin text-[#2E74E8] dark:text-[#5496FA]' : hasSyncError ? 'text-[#DC2626] dark:text-red-400' : ''}`} />
+          {hasSyncError && !isBusy && (
+            <span className="absolute top-1.5 right-1.5 w-2 h-2 bg-[#DC2626] rounded-full ring-2 ring-white dark:ring-[#0D0A1A]" />
+          )}
         </button>
 
         {/* Quick Dark Mode Toggle Button */}

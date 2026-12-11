@@ -191,7 +191,7 @@ export default function Dashboard() {
                 </div>
               ) : (
                 recentInvoices.map((inv) => {
-                  const customerName = inv.customCustomerName || customerMap.get(inv.customerId) || 'عميل نقدي';
+                  const customerName = (inv.isQuote && inv.customCustomerName) ? inv.customCustomerName : (customerMap.get(inv.customerId) || 'عميل نقدي');
                   const isPaymentVoucher = !inv.isQuote && inv.items.length === 0 && inv.total === 0;
                   const isFullyPaid = inv.paid >= inv.total;
                   const isPartiallyPaid = inv.paid > 0 && inv.paid < inv.total;
@@ -261,7 +261,7 @@ export default function Dashboard() {
                   </thead>
                    <tbody className="divide-y divide-[#EEF4FE] dark:divide-[#25203B]">
                      {recentInvoices.map((inv) => {
-                       const customerName = inv.customCustomerName || customerMap.get(inv.customerId) || 'عميل نقدي';
+                       const customerName = (inv.isQuote && inv.customCustomerName) ? inv.customCustomerName : (customerMap.get(inv.customerId) || 'عميل نقدي');
                        const isPaymentVoucher = !inv.isQuote && inv.items.length === 0 && inv.total === 0;
                        const isFullyPaid = inv.paid >= inv.total;
                        const isPartiallyPaid = inv.paid > 0 && inv.paid < inv.total;

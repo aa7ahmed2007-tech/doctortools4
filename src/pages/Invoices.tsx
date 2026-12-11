@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
-import { Plus, Search, FileText, X, Printer, Edit, Trash2, ListStart, List, Barcode, Receipt, Save, Download, MessageCircle, Share2, Loader2 } from 'lucide-react';
+import { Plus, Minus, Search, FileText, X, Printer, Edit, Trash2, ListStart, List, Barcode, Receipt, Save, Download, MessageCircle, Share2, Loader2 } from 'lucide-react';
 import { jsPDF } from 'jspdf';
 import { useAppData } from '@/src/context/AppDataContext';
 import InvoicePrint from '../components/InvoicePrint';
@@ -275,7 +275,7 @@ export default function Invoices() {
     if (!searchTerm.trim()) return invoices;
     const lowerSearch = searchTerm.toLowerCase();
     return invoices.filter(inv => {
-      const custName = customerMap.get(inv.customerId) || inv.customCustomerName || '';
+      const custName = (inv.isQuote && inv.customCustomerName) ? inv.customCustomerName : (customerMap.get(inv.customerId) || '');
       return inv.invoiceNumber.toLowerCase().includes(lowerSearch) || custName.toLowerCase().includes(lowerSearch);
     });
   }, [invoices, customerMap, searchTerm]);
@@ -379,6 +379,64 @@ export default function Invoices() {
     setDownloadPreviewFilename('');
   }, [printingInvoiceId]);
 
+  const activeEditingInvoice = useMemo(
+    () => (editingInvoiceId ? invoices.find(i => i.id === editingInvoiceId) || null : null),
+    [editingInvoiceId, invoices]
+  );
+
+  const normalizeNameForMatch = (name: string) => name.trim().replace(/\s+/g, ' ').toLowerCase();
+
+  const handleSelectDocumentType = (nextIsQuote: boolean) => {
+    if (nextIsQuote === isQuote) return;
+    setIsQuote(nextIsQuote);
+
+    if (!nextIsQuote) {
+      // Converting Quote -> Sales Invoice:
+      // 1) Synchronize customer selector so quote's customCustomerName is never hidden or misapplied
+      const rawQuoteName = customerNameInput.trim();
+      const isGenericQuotePlaceholder =
+        !rawQuoteName || rawQuoteName === 'عميل نقدي/عرض سعر' || rawQuoteName === 'عميل نقدي';
+
+      if (!selectedCustomerId) {
+        if (!isGenericQuotePlaceholder) {
+          const matchedCustomer = customers.find(
+            c => normalizeNameForMatch(c.name) === normalizeNameForMatch(rawQuoteName)
+          );
+          if (matchedCustomer) {
+            setSelectedCustomerId(matchedCustomer.id);
+            setIsCustomCustomer(false);
+            setCustomerNameInput(matchedCustomer.name);
+            setCustomerPhoneInput(matchedCustomer.phone || '');
+          } else {
+            // Show the quote's customer name visibly in manual mode so user can confirm or pick a registered customer
+            setSelectedCustomerId('');
+            setIsCustomCustomer(true);
+          }
+        } else {
+          setSelectedCustomerId('');
+          setIsCustomCustomer(false);
+          setCustomerNameInput('');
+          setCustomerPhoneInput('');
+        }
+      }
+
+      // 2) Ensure payment defaults to cash (not silent deferred debt from quote's paid=0)
+      if (activeEditingInvoice?.isQuote) {
+        const roundedTotal = Math.round((finalTotal + Number.EPSILON) * 100) / 100;
+        setPaymentMethod('cash');
+        setPaidAmount(roundedTotal);
+      }
+    } else {
+      // Converting Sales Invoice -> Quote: keep customer's visible name in quote name input
+      if (selectedCustomerId) {
+        const c = customers.find(cust => cust.id === selectedCustomerId);
+        if (c) {
+          setCustomerNameInput(c.name);
+        }
+      }
+    }
+  };
+
   const handleEditClick = (invoiceId: string) => {
     const inv = invoices.find(i => i.id === invoiceId);
     if (!inv) return;
@@ -407,14 +465,20 @@ export default function Invoices() {
     setDiscountValue(inv.discountValue || 0);
     setDiscountType(inv.discountType || 'percentage');
     
-    if (inv.paid >= inv.total) {
+    if (inv.isQuote) {
+      // Quotes always have paid=0; prepare cash as safe default if converted to a sales invoice
       setPaymentMethod('cash');
+      setPaidAmount(inv.total);
+    } else if (inv.paid >= inv.total) {
+      setPaymentMethod('cash');
+      setPaidAmount(inv.paid);
     } else if (inv.paid === 0) {
       setPaymentMethod('deferred');
+      setPaidAmount(0);
     } else {
       setPaymentMethod('partial');
+      setPaidAmount(inv.paid);
     }
-    setPaidAmount(inv.paid);
     
     setViewMode('create');
   };
@@ -490,6 +554,28 @@ export default function Invoices() {
       }
     }
 
+    const roundedFinalTotal = Math.round((finalTotal + Number.EPSILON) * 100) / 100;
+    let effectivePaid = 0;
+    if (!isQuote) {
+      if (paymentMethod === 'cash') {
+        effectivePaid = roundedFinalTotal;
+      } else if (paymentMethod === 'deferred') {
+        effectivePaid = 0;
+      } else {
+        const numericPaid = Number.isFinite(paidAmount) ? paidAmount : 0;
+        effectivePaid = Math.round((Math.min(Math.max(0, numericPaid), roundedFinalTotal) + Number.EPSILON) * 100) / 100;
+      }
+    }
+
+    if (!isQuote) {
+      const hasRegisteredSelection = !!selectedCustomerId;
+      const hasManualCustomerName = isCustomCustomer && customerNameInput.trim().length > 0;
+      if (!hasRegisteredSelection && !hasManualCustomerName && effectivePaid < roundedFinalTotal) {
+        alert('يرجى اختيار عميل مسجل أو كتابة اسم العميل للفاتورة الآجلة أو الجزئية.');
+        return;
+      }
+    }
+
     setIsSubmittingInvoice(true);
     try {
       let targetCustomerId = selectedCustomerId;
@@ -499,20 +585,24 @@ export default function Invoices() {
         customCustomerName = customerNameInput.trim() || 'عميل نقدي/عرض سعر';
         targetCustomerId = '';
       } else {
-        // Auto-create customer if name entered but no selected id
-        const finalCustName = customerNameInput.trim() || 'عميل نقدي';
+        // Only use manual customerNameInput when in manual mode; otherwise default unassigned cash sales to 'عميل نقدي'
+        const finalCustName = isCustomCustomer
+          ? (customerNameInput.trim() || 'عميل نقدي')
+          : 'عميل نقدي';
         
         if (!targetCustomerId) {
-          // Find if a customer with this name already exists
-          const existingCId = customers.find(c => c.name.trim().toLowerCase() === finalCustName.toLowerCase());
+          // Find if a customer with this name already exists (ignoring extra spaces/case)
+          const existingCId = customers.find(
+            c => normalizeNameForMatch(c.name) === normalizeNameForMatch(finalCustName)
+          );
           if (existingCId) {
             targetCustomerId = existingCId.id;
           } else {
-            // Create the customer automatically via AppDataContext!
+            // Create the customer automatically via AppDataContext
             try {
               const newCustId = await addCustomer({
                 name: finalCustName,
-                phone: customerPhoneInput.trim(),
+                phone: isCustomCustomer ? customerPhoneInput.trim() : '',
                 balance: 0,
                 date: fromDateTimeLocalValue(invoiceDate)
               });
@@ -537,8 +627,8 @@ export default function Invoices() {
         date: chosenIsoDate,
         customerId: targetCustomerId,
         items: mappedItems,
-        total: finalTotal,
-        paid: isQuote ? 0 : paidAmount,
+        total: roundedFinalTotal,
+        paid: effectivePaid,
         discountType,
         discountValue,
         isQuote
@@ -554,7 +644,14 @@ export default function Invoices() {
         await createInvoice(invoicePayload);
       }
 
-      alert(editingInvoiceId ? 'تم تحديث الفاتورة بنجاح!' : 'تم إصدار الفاتورة أو عرض السعر بنجاح!');
+      const wasConvertedFromQuote = !!(isEdit && activeInvoice?.isQuote && !isQuote);
+      alert(
+        wasConvertedFromQuote
+          ? 'تم تحويل عرض السعر إلى فاتورة مبيعات وتحديث حساب العميل والمخزون بنجاح!'
+          : editingInvoiceId
+          ? 'تم تحديث الفاتورة بنجاح!'
+          : 'تم إصدار الفاتورة أو عرض السعر بنجاح!'
+      );
       resetForm();
       setViewMode('list');
     } catch (err: any) {
@@ -677,18 +774,14 @@ export default function Invoices() {
                     <div className="grid grid-cols-2 gap-1.5 p-1 bg-[#F5F8FF] dark:bg-[#181429] rounded-xl border border-[#E1EAF8] dark:border-[#2E284A]">
                       <button
                         type="button"
-                        onClick={() => {
-                          setIsQuote(false);
-                        }}
+                        onClick={() => handleSelectDocumentType(false)}
                         className={`py-2 px-2 sm:px-3 text-xs font-bold rounded-lg transition-all border-none cursor-pointer text-center truncate ${!isQuote ? 'bg-[#0A041A] dark:bg-[#5496FA] text-white shadow-sm' : 'bg-transparent text-[#78839E] dark:text-[#A1ABCA] hover:text-[#0A041A] dark:hover:text-white'}`}
                       >
                         فاتورة مبيعات
                       </button>
                       <button
                         type="button"
-                        onClick={() => {
-                          setIsQuote(true);
-                        }}
+                        onClick={() => handleSelectDocumentType(true)}
                         className={`py-2 px-2 sm:px-3 text-xs font-bold rounded-lg transition-all border-none cursor-pointer text-center truncate ${isQuote ? 'bg-[#FAB55A] text-[#0A041A] shadow-sm' : 'bg-transparent text-[#78839E] dark:text-[#A1ABCA] hover:text-[#0A041A] dark:hover:text-white'}`}
                       >
                         عرض سعر
@@ -848,6 +941,12 @@ export default function Invoices() {
                            />
                         </div>
                       )}
+
+                      {activeEditingInvoice?.isQuote && (
+                        <div className="mt-2 px-3.5 py-2.5 bg-[#EEF4FE] dark:bg-[#5496FA]/12 text-[#0A041A] dark:text-[#DDEAFF] border border-[#5496FA]/35 rounded-xl text-xs font-semibold leading-relaxed">
+                          <strong>تحويل عرض السعر إلى فاتورة:</strong> سيتم خصم الكميات من المخزون وتحديث رصيد العميل المختار حسب طريقة الدفع المحددة أعلاه.
+                        </div>
+                      )}
                     </div>
                   ) : (
                     <div className="pt-3 px-4 py-3 bg-[#FAB55A]/15 text-[#0A041A] dark:text-[#FAB55A] border border-[#FAB55A]/40 rounded-xl text-xs font-semibold leading-relaxed">
@@ -858,7 +957,13 @@ export default function Invoices() {
                   <div className="pt-3">
                      <button type="submit" disabled={isSubmittingInvoice} className={`w-full py-3.5 sm:py-4 rounded-xl font-extrabold flex items-center justify-center gap-2 transition-all cursor-pointer border-none shadow-sm disabled:opacity-65 disabled:cursor-wait ${isQuote ? 'bg-[#FAB55A] hover:bg-[#F2A541] text-[#0A041A]' : 'bg-[#5496FA] hover:bg-[#3B82F6] text-white shadow-[#5496FA]/25'}`}>
                        <Save className="w-5 h-5" />
-                       {isSubmittingInvoice ? 'جاري الحفظ...' : (isQuote ? (editingInvoiceId ? 'حفظ عرض السعر المعدّل' : 'إصدار عرض السعر وتأكيد') : (editingInvoiceId ? 'حفظ التعديلات' : 'إصدار الفاتورة وتأكيد'))}
+                       {isSubmittingInvoice
+                         ? 'جاري الحفظ...'
+                         : isQuote
+                         ? (editingInvoiceId ? 'حفظ عرض السعر المعدّل' : 'إصدار عرض السعر وتأكيد')
+                         : activeEditingInvoice?.isQuote
+                         ? 'تحويل إلى فاتورة مبيعات وحفظ'
+                         : (editingInvoiceId ? 'حفظ التعديلات' : 'إصدار الفاتورة وتأكيد')}
                      </button>
                   </div>
                </div>
@@ -955,7 +1060,7 @@ export default function Invoices() {
                           <tr>
                             <th className="py-3 px-3 sm:px-4 font-bold rounded-r-xl">اسم المنتج / الصنف</th>
                             {showDetailsAndPrices && <th className="py-3 px-2 sm:px-4 font-bold w-24 sm:w-32">السعر (ج.م)</th>}
-                            <th className="py-3 px-2 sm:px-4 font-bold w-20 sm:w-28">الكمية</th>
+                            <th className="py-3 px-2 sm:px-4 font-bold w-32 sm:w-36 text-center">الكمية</th>
                             {showDetailsAndPrices && <th className="py-3 px-2 sm:px-4 font-bold w-24 sm:w-32">الإجمالي (ج.م)</th>}
                             <th className="py-3 px-2 sm:px-4 w-12 sm:w-16 rounded-l-xl"></th>
                           </tr>
@@ -988,20 +1093,50 @@ export default function Invoices() {
                                     />
                                   </td>
                                 )}
-                                <td className="py-3 px-2 sm:px-4">
-                                  <input 
-                                    type="number" min="1" required
-                                    value={item.qty}
-                                    onChange={e => {
-                                      const val = Number(e.target.value);
-                                      if (val > 0) {
-                                        const newItems = [...invoiceItems];
-                                        newItems[idx].qty = val;
-                                        setInvoiceItems(newItems);
-                                      }
-                                    }}
-                                    className="w-20 border border-[#D4E1F5] dark:border-[#2E284A] bg-white dark:bg-[#181429] text-[#0A041A] dark:text-[#F4F7FF] rounded-lg px-2 py-1.5 text-center font-bold focus:ring-2 focus:ring-[#5496FA]/25 focus:border-[#5496FA] focus:outline-none tabular-nums"
-                                  />
+                                <td className="py-3 px-2 sm:px-4 text-center">
+                                  <div className="inline-flex items-center justify-center rounded-xl border border-[#D4E1F5] dark:border-[#2E284A] bg-white dark:bg-[#181429] overflow-hidden shadow-2xs">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setInvoiceItems(prev =>
+                                          prev.map((it, i) => i === idx ? { ...it, qty: it.qty + 1 } : it)
+                                        );
+                                      }}
+                                      aria-label="زيادة الكمية"
+                                      title="زيادة الكمية"
+                                      className="w-8 h-8 sm:w-9 sm:h-9 flex items-center justify-center bg-[#EEF4FE] dark:bg-[#221D3A] text-[#2E74E8] dark:text-[#5496FA] hover:bg-[#5496FA] hover:text-white active:scale-95 transition-colors cursor-pointer border-none shrink-0"
+                                    >
+                                      <Plus className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+                                    </button>
+                                    <input 
+                                      type="number" min="1" required
+                                      value={item.qty}
+                                      onChange={e => {
+                                        const val = Number(e.target.value);
+                                        if (val > 0) {
+                                          setInvoiceItems(prev =>
+                                            prev.map((it, i) => i === idx ? { ...it, qty: val } : it)
+                                          );
+                                        }
+                                      }}
+                                      className="w-12 sm:w-14 h-8 sm:h-9 bg-transparent text-[#0A041A] dark:text-[#F4F7FF] text-center font-extrabold text-xs sm:text-sm focus:outline-none tabular-nums border-x border-[#E1EAF8] dark:border-[#2E284A] [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                                    />
+                                    <button
+                                      type="button"
+                                      disabled={item.qty <= 1}
+                                      onClick={() => {
+                                        if (item.qty <= 1) return;
+                                        setInvoiceItems(prev =>
+                                          prev.map((it, i) => i === idx ? { ...it, qty: Math.max(1, it.qty - 1) } : it)
+                                        );
+                                      }}
+                                      aria-label="إنقاص الكمية"
+                                      title="إنقاص الكمية"
+                                      className="w-8 h-8 sm:w-9 sm:h-9 flex items-center justify-center bg-[#F5F8FF] dark:bg-[#1E1934] text-[#47516B] dark:text-[#A1ABCA] hover:bg-[#EF4444]/12 hover:text-[#EF4444] active:scale-95 disabled:opacity-35 disabled:cursor-not-allowed disabled:hover:bg-[#F5F8FF] dark:disabled:hover:bg-[#1E1934] disabled:hover:text-[#47516B] transition-colors cursor-pointer border-none shrink-0"
+                                    >
+                                      <Minus className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+                                    </button>
+                                  </div>
                                 </td>
                                 {showDetailsAndPrices && <td className="py-3 px-2 sm:px-4 font-extrabold text-[#2E74E8] dark:text-[#5496FA] tabular-nums">{qtyTotal.toLocaleString()}</td>}
                                 <td className="py-3 px-2 sm:px-4 text-center">

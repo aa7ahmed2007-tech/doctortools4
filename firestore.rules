@@ -284,7 +284,7 @@ service cloud.firestore {
             isAdmin() ||
             incoming().diff(existing()).affectedKeys().hasOnly(['name', 'updatedAt'])
           );
-        allow delete: if isValidId(userId) && isValidId(categoryId) && isVerifiedOwnerOrAdmin(userId) && existing().get('ownerId', userId) == userId;
+        allow delete: if isValidId(userId) && isValidId(categoryId) && isVerifiedOwnerOrAdmin(userId) && ((isAdmin() && userId == 'main_store') || existing().get('ownerId', userId) == userId);
       }
 
       // Inventory Subcollection
@@ -308,7 +308,7 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly(['quantity', 'purchasePrice', 'updatedAt']) ||
             incoming().diff(existing()).affectedKeys().hasOnly(['code', 'name', 'brand', 'compatibleCars', 'category', 'storageLocation', 'quantity', 'purchasePrice', 'sellPrice', 'date', 'updatedAt'])
           );
-        allow delete: if isValidId(userId) && isValidId(itemId) && isVerifiedOwnerOrAdmin(userId) && existing().get('ownerId', userId) == userId;
+        allow delete: if isValidId(userId) && isValidId(itemId) && isVerifiedOwnerOrAdmin(userId) && ((isAdmin() && userId == 'main_store') || existing().get('ownerId', userId) == userId);
       }
 
       // Customers Subcollection
@@ -331,7 +331,7 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly(['balance', 'updatedAt']) ||
             incoming().diff(existing()).affectedKeys().hasOnly(['serialNumber', 'name', 'phone', 'balance', 'date', 'updatedAt'])
           );
-        allow delete: if isValidId(userId) && isValidId(customerId) && isVerifiedOwnerOrAdmin(userId) && existing().get('ownerId', userId) == userId;
+        allow delete: if isValidId(userId) && isValidId(customerId) && isVerifiedOwnerOrAdmin(userId) && ((isAdmin() && userId == 'main_store') || existing().get('ownerId', userId) == userId);
       }
 
       // Suppliers Subcollection
@@ -354,7 +354,7 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly(['balance', 'updatedAt']) ||
             incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'balance', 'date', 'updatedAt'])
           );
-        allow delete: if isValidId(userId) && isValidId(supplierId) && isVerifiedOwnerOrAdmin(userId) && existing().get('ownerId', userId) == userId;
+        allow delete: if isValidId(userId) && isValidId(supplierId) && isVerifiedOwnerOrAdmin(userId) && ((isAdmin() && userId == 'main_store') || existing().get('ownerId', userId) == userId);
       }
 
       // Invoices Subcollection
@@ -376,7 +376,7 @@ service cloud.firestore {
             isAdmin() ||
             incoming().diff(existing()).affectedKeys().hasOnly(['invoiceNumber', 'date', 'customerId', 'items', 'total', 'paid', 'discountType', 'discountValue', 'isQuote', 'customCustomerName', 'updatedAt'])
           );
-        allow delete: if isValidId(userId) && isValidId(invoiceId) && isVerifiedOwnerOrAdmin(userId) && existing().get('ownerId', userId) == userId;
+        allow delete: if isValidId(userId) && isValidId(invoiceId) && isVerifiedOwnerOrAdmin(userId) && ((isAdmin() && userId == 'main_store') || existing().get('ownerId', userId) == userId);
       }
 
       // Purchases Subcollection
@@ -398,7 +398,7 @@ service cloud.firestore {
             isAdmin() ||
             incoming().diff(existing()).affectedKeys().hasOnly(['date', 'supplierId', 'items', 'total', 'paid', 'updatedAt'])
           );
-        allow delete: if isValidId(userId) && isValidId(purchaseId) && isVerifiedOwnerOrAdmin(userId) && existing().get('ownerId', userId) == userId;
+        allow delete: if isValidId(userId) && isValidId(purchaseId) && isVerifiedOwnerOrAdmin(userId) && ((isAdmin() && userId == 'main_store') || existing().get('ownerId', userId) == userId);
       }
 
       // Notifications Subcollection
@@ -421,7 +421,7 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly(['read', 'updatedAt']) ||
             incoming().diff(existing()).affectedKeys().hasOnly(['message', 'date', 'read', 'updatedAt'])
           );
-        allow delete: if isValidId(userId) && isValidId(notificationId) && isVerifiedOwnerOrAdmin(userId) && existing().get('ownerId', userId) == userId;
+        allow delete: if isValidId(userId) && isValidId(notificationId) && isVerifiedOwnerOrAdmin(userId) && ((isAdmin() && userId == 'main_store') || existing().get('ownerId', userId) == userId);
       }
     }
   }

@@ -26,6 +26,7 @@ import {
   Users,
   Copy,
   Clock,
+  Cloud,
 } from 'lucide-react';
 import { parseAndValidateBackup, type FullSystemBackup } from '@/src/utils/backup';
 import ConfirmDeleteModal from '@/src/components/ConfirmDeleteModal';
@@ -43,6 +44,7 @@ export default function Settings({ initialTab = 'profile' }: { initialTab?: Sett
     purchases,
     businessProfile,
     syncStatus,
+    isLiveSyncActive,
     lastSyncTime,
     lastSyncError,
     cloudStats,
@@ -100,6 +102,36 @@ export default function Settings({ initialTab = 'profile' }: { initialTab?: Sett
     text: string;
   } | null>(null);
   const [copiedCode, setCopiedCode] = useState(false);
+  const [isManualSyncing, setIsManualSyncing] = useState(false);
+  const [manualSyncBanner, setManualSyncBanner] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
+
+  const handleManualCloudSync = async () => {
+    if (isManualSyncing || syncStatus === 'syncing') return;
+    setManualSyncBanner(null);
+    setIsManualSyncing(true);
+    try {
+      const res = await syncNow();
+      if (res.success) {
+        setManualSyncBanner({
+          type: 'success',
+          text:
+            res.uploadedCount > 0
+              ? `تمت المزامنة السحابية بنجاح وتم تحديث ${res.uploadedCount} سجل على السحابة.`
+              : 'جميع بياناتك محدثة ومتزامنة لحظياً مع السحابة بنجاح.',
+        });
+      } else {
+        setManualSyncBanner({
+          type: 'error',
+          text: res.error || 'تعذر إتمام المزامنة السحابية حالياً، يرجى المحاولة مرة أخرى.',
+        });
+      }
+    } finally {
+      setIsManualSyncing(false);
+    }
+  };
 
   useEffect(() => {
     setNewAccessCodeInput(storeAccessCode);
@@ -366,6 +398,110 @@ export default function Settings({ initialTab = 'profile' }: { initialTab?: Sett
               </div>
 
 
+
+              {/* Live Cloud Sync Card */}
+              <div className="bg-white dark:bg-[#110E1E] border border-[#E1EAF8] dark:border-[#25203B] rounded-2xl p-5 space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div className="space-y-1">
+                    <h4 className="font-extrabold text-base text-[#0A041A] dark:text-[#F4F7FF] flex items-center gap-2">
+                      <Cloud className="w-5 h-5 text-[#2E74E8] dark:text-[#5496FA]" />
+                      <span>المزامنة السحابية الحية</span>
+                    </h4>
+                    <p className="text-xs text-[#47516B] dark:text-[#A1ABCA] leading-relaxed">
+                      {isLiveSyncActive
+                        ? 'المزامنة السحابية مفعلة وتعمل تلقائياً فور أي إضافة أو تعديل أو حذف على جميع أجهزتك المرتبطة.'
+                        : 'النظام يعمل حالياً بالوضع المحلي؛ سجّل الدخول بحساب Google لتفعيل المزامنة السحابية الفورية.'}
+                    </p>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={handleManualCloudSync}
+                    disabled={!isLiveSyncActive || isManualSyncing || syncStatus === 'syncing'}
+                    className="px-5 py-2.5 bg-[#5496FA] hover:bg-[#3B82F6] text-white rounded-xl font-bold text-xs sm:text-sm flex items-center justify-center gap-2 shadow-sm shadow-[#5496FA]/25 transition-colors cursor-pointer border-none disabled:opacity-50 disabled:cursor-not-allowed shrink-0"
+                  >
+                    <RefreshCw className={`w-4 h-4 ${isManualSyncing || syncStatus === 'syncing' ? 'animate-spin' : ''}`} />
+                    <span>{isManualSyncing || syncStatus === 'syncing' ? 'جاري المزامنة...' : 'مزامنة الآن'}</span>
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-3 pt-2 border-t border-[#E1EAF8] dark:border-[#25203B] text-xs font-bold tabular-nums">
+                  <span
+                    className={`px-2.5 py-1 rounded-lg ${
+                      !isLiveSyncActive
+                        ? 'bg-[#E1EAF8] dark:bg-[#181429] text-[#47516B] dark:text-[#A1ABCA]'
+                        : syncStatus === 'error'
+                        ? 'bg-[#FEF2F2] dark:bg-red-950/30 text-[#DC2626] dark:text-red-400'
+                        : syncStatus === 'syncing'
+                        ? 'bg-[#EEF4FE] dark:bg-[#181429] text-[#2E74E8] dark:text-[#5496FA]'
+                        : 'bg-[#0F9D6E]/15 text-[#0F9D6E] dark:text-emerald-400'
+                    }`}
+                  >
+                    {!isLiveSyncActive
+                      ? 'وضع محلي فقط'
+                      : syncStatus === 'error'
+                      ? 'تعذر الاتصال بالسحابة'
+                      : syncStatus === 'syncing'
+                      ? 'جاري المزامنة...'
+                      : 'متصل ومُزامن لحظياً'}
+                  </span>
+
+                  {firebaseUser?.email && (
+                    <span className="text-[#47516B] dark:text-[#A1ABCA]">
+                      الحساب:{' '}
+                      <span dir="ltr" className="text-[#0A041A] dark:text-[#F4F7FF]">
+                        {firebaseUser.email}
+                      </span>
+                    </span>
+                  )}
+
+                  {lastSyncTime && (
+                    <span className="text-[#47516B] dark:text-[#A1ABCA]">
+                      آخر مزامنة:{' '}
+                      <span dir="ltr" className="text-[#2E74E8] dark:text-[#5496FA]">
+                        {lastSyncTime.toLocaleString('ar-EG', { dateStyle: 'short', timeStyle: 'short' })}
+                      </span>
+                    </span>
+                  )}
+                </div>
+
+                {cloudStats && isLiveSyncActive && (
+                  <div className="text-[11px] font-semibold text-[#47516B] dark:text-[#A1ABCA] bg-[#F5F8FF] dark:bg-[#181429] border border-[#E1EAF8] dark:border-[#25203B] rounded-xl px-3.5 py-2.5 tabular-nums">
+                    المحفوظ على السحابة حالياً:{' '}
+                    <span className="text-[#0A041A] dark:text-[#F4F7FF] font-bold">
+                      {cloudStats.inventory} صنف • {cloudStats.customers} عميل • {cloudStats.suppliers} مورد • {cloudStats.invoices} فاتورة • {cloudStats.purchases} شراء
+                    </span>
+                  </div>
+                )}
+
+                {manualSyncBanner && (
+                  <div
+                    className={`p-3 rounded-xl border text-xs font-bold flex items-center gap-2 ${
+                      manualSyncBanner.type === 'success'
+                        ? 'bg-[#ECFDF5] dark:bg-emerald-950/30 border-[#A7F3D0] dark:border-emerald-900/50 text-[#0B7A55] dark:text-emerald-300'
+                        : 'bg-[#FEF2F2] dark:bg-red-950/30 border-[#FECACA] dark:border-red-900/50 text-[#DC2626] dark:text-red-300'
+                    }`}
+                  >
+                    {manualSyncBanner.type === 'success' ? (
+                      <CheckCircle2 className="w-4 h-4 shrink-0" />
+                    ) : (
+                      <XCircle className="w-4 h-4 shrink-0" />
+                    )}
+                    <span>{manualSyncBanner.text}</span>
+                  </div>
+                )}
+
+                {!manualSyncBanner && syncStatus === 'error' && lastSyncError && (
+                  <div className="p-3 rounded-xl border bg-[#FEF2F2] dark:bg-red-950/30 border-[#FECACA] dark:border-red-900/50 text-[#DC2626] dark:text-red-300 text-xs font-bold flex items-center gap-2">
+                    <AlertTriangle className="w-4 h-4 shrink-0" />
+                    <span>
+                      {lastSyncError.toLowerCase().includes('quota') || lastSyncError.toLowerCase().includes('resource-exhausted')
+                        ? 'تم الوصول إلى الحد اليومي المؤقت لقاعدة البيانات السحابية، سيتم حفظ التغييرات محلياً ومزامنتها تلقائياً فور توفر الحصة.'
+                        : `تعذر المزامنة السحابية: ${lastSyncError}`}
+                    </span>
+                  </div>
+                )}
+              </div>
 
               {/* Store Access Code & Authorized Accounts Card (Admin Only) */}
               {isStoreAdmin && (
