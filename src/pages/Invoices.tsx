@@ -384,7 +384,15 @@ export default function Invoices() {
     [editingInvoiceId, invoices]
   );
 
-  const normalizeNameForMatch = (name: string) => name.trim().replace(/\s+/g, ' ').toLowerCase();
+  const normalizeNameForMatch = (name: string) =>
+    String(name || '')
+      .replace(/\s*\/\s*/g, '/')
+      .replace(/[أإآ]/g, 'ا')
+      .replace(/ة/g, 'ه')
+      .replace(/ى/g, 'ي')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toLowerCase();
 
   const handleSelectDocumentType = (nextIsQuote: boolean) => {
     if (nextIsQuote === isQuote) return;

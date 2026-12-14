@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useState, ReactNode, useMemo, useEffect, useCallback, useRef } from 'react';
 import { db, auth } from '../lib/firebase';
-import { collection, doc, onSnapshot, setDoc, deleteDoc, writeBatch, getDocs, getDoc, query, where, type WriteBatch } from 'firebase/firestore';
+import { collection, doc, onSnapshot, setDoc, updateDoc, deleteDoc, writeBatch, getDocs, getDoc, query, where, increment, type WriteBatch } from 'firebase/firestore';
 import { buildFullSystemBackup, isValidFirestoreId, type FullSystemBackup, type BackupSummary } from '../utils/backup';
 import { getRecordTimestamp, parseFlexibleDate } from '../utils/dateTime';
 import { useAuth, SHARED_STORE_ID, DEFAULT_STORE_ACCESS_CODE } from './AuthContext';
@@ -571,6 +571,7 @@ type AppDataContextType = {
   
   addCustomer: (customer: Omit<Customer, 'id' | 'serialNumber'>) => Promise<string>;
   updateCustomer: (id: string, customer: Omit<Customer, 'id' | 'serialNumber'>) => Promise<void>;
+  reconcileCustomerBalance: (id: string, newBalance: number) => Promise<void>;
   deleteCustomer: (id: string) => Promise<void>;
   addSupplier: (supplier: Omit<Supplier, 'id'>) => Promise<void>;
   updateSupplier: (id: string, supplier: Omit<Supplier, 'id'>) => Promise<void>;
@@ -674,6 +675,42 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     },
     []
   );
+
+  const isFirestoreNotFoundError = (err: unknown): boolean => {
+    const code = String((err as { code?: string })?.code || '').toLowerCase();
+    const msg = String((err as { message?: string })?.message || '').toLowerCase();
+    return code.includes('not-found') || msg.includes('no document to update');
+  };
+
+  // Serialize cloud writes touching any shared document ID (e.g. customerId / supplierId / invoiceId)
+  // so rapid consecutive mutations never race or overwrite each other out of order.
+  const registerPendingWrite = useCallback((docIds: string[], task: () => Promise<void>): Promise<void> => {
+    const uniqueIds = Array.from(new Set(docIds.filter(Boolean)));
+    const prevDeps: Promise<void>[] = [];
+    for (const docId of uniqueIds) {
+      const prev = pendingDocWritesRef.current.get(docId);
+      if (prev) prevDeps.push(prev);
+    }
+    const chained = (async () => {
+      if (prevDeps.length > 0) {
+        await Promise.allSettled(prevDeps);
+      }
+      await task();
+    })();
+    for (const docId of uniqueIds) {
+      pendingDocWritesRef.current.set(docId, chained);
+    }
+    chained.finally(() => {
+      for (const docId of uniqueIds) {
+        if (pendingDocWritesRef.current.get(docId) === chained) {
+          pendingDocWritesRef.current.delete(docId);
+        }
+      }
+    });
+    return chained;
+  }, []);
+
+  const repairedCust2621Ref = useRef<boolean>(false);
 
   const [categories, setCategories] = useState<string[]>(() => 
     loadStorage('doctor_tools_categories', ["فلاتر", "فرامل", "كهرباء", "زيوت", "إطارات", "عادم", "تعليق", "أخرى"])
@@ -1218,7 +1255,7 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
           return;
         }
         const data = d.data();
-        const cust = { ...data, id: d.id } as Customer;
+        const cust = { ...data, id: d.id, balance: roundMoney(safeNum(data.balance, 0)) } as Customer;
         remoteCustMap.set(d.id, cust);
         if ((!data.ownerId || !data.createdAt) && (!data.ownerId || data.ownerId === uid) && isValidFirestoreId(d.id)) {
           const payload = sanitizeCustomerPayload(uid, cust, cust.serialNumber, cust.createdAt || now, cust.updatedAt || now);
@@ -1253,7 +1290,7 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
           return;
         }
         const data = d.data();
-        const sup = { ...data, id: d.id } as Supplier;
+        const sup = { ...data, id: d.id, balance: roundMoney(safeNum(data.balance, 0)) } as Supplier;
         remoteSupMap.set(d.id, sup);
         if ((!data.ownerId || !data.createdAt) && (!data.ownerId || data.ownerId === uid) && isValidFirestoreId(d.id)) {
           const payload = sanitizeSupplierPayload(uid, sup, sup.createdAt || now, sup.updatedAt || now);
@@ -1706,7 +1743,10 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
         const pendingDel = new Set(getPendingDeletesMap(uid).customers);
         const list = snap.docs
           .filter(d => !pendingDel.has(d.id))
-          .map(d => ({ ...d.data(), id: d.id } as Customer))
+          .map(d => {
+            const data = d.data();
+            return { ...data, id: d.id, balance: roundMoney(safeNum(data.balance, 0)) } as Customer;
+          })
           .sort((a, b) => getRecordTimestamp(b) - getRecordTimestamp(a));
         updateStat({ customers: list.length });
         latestStateRef.current.customers = list;
@@ -1726,7 +1766,10 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
         const pendingDel = new Set(getPendingDeletesMap(uid).suppliers);
         const list = snap.docs
           .filter(d => !pendingDel.has(d.id))
-          .map(d => ({ ...d.data(), id: d.id } as Supplier))
+          .map(d => {
+            const data = d.data();
+            return { ...data, id: d.id, balance: roundMoney(safeNum(data.balance, 0)) } as Supplier;
+          })
           .sort((a, b) => getRecordTimestamp(b) - getRecordTimestamp(a));
         updateStat({ suppliers: list.length });
         latestStateRef.current.suppliers = list;
@@ -2043,14 +2086,121 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     markDirtyWrite(uid, 'customers', id);
 
     if (canUseCloud && uid && isValidFirestoreId(id)) {
-      const pendingDep = pendingDocWritesRef.current.get(id);
-      safeFirestoreOperation(async () => {
-        if (pendingDep) await pendingDep;
-        await setDoc(doc(db, 'users', uid, 'customers', id), sanitizeCustomerPayload(uid, finalPayload, serialNumber, createdAt, now), { merge: true });
-        clearDirtyWrite(uid, 'customers', id);
-      }, `users/${uid}/customers/${id}`, OperationType.UPDATE);
+      await registerPendingWrite([id], () =>
+        safeFirestoreOperation(async () => {
+          await setDoc(doc(db, 'users', uid, 'customers', id), sanitizeCustomerPayload(uid, finalPayload, serialNumber, createdAt, now), { merge: true });
+          clearDirtyWrite(uid, 'customers', id);
+        }, `users/${uid}/customers/${id}`, OperationType.UPDATE)
+      );
     }
-  }, [canUseCloud, safeFirestoreOperation, uid]);
+  }, [canUseCloud, registerPendingWrite, safeFirestoreOperation, uid]);
+
+  const reconcileCustomerBalance = useCallback(async (id: string, newBalance: number) => {
+    const existingCust = latestStateRef.current.customers.find(c => c.id === id);
+    if (!existingCust) return;
+
+    const now = Date.now();
+    const roundedBalance = roundMoney(safeNum(newBalance, 0));
+    const nextCusts = latestStateRef.current.customers.map(c =>
+      c.id === id ? { ...c, balance: roundedBalance, updatedAt: now } : c
+    );
+    latestStateRef.current.customers = nextCusts;
+    setCustomers(nextCusts);
+    saveStorageDebounced('doctor_tools_customers', nextCusts, 0);
+    markDirtyWrite(uid, 'customers', id);
+
+    if (canUseCloud && uid && isValidFirestoreId(id)) {
+      await registerPendingWrite([id], () =>
+        safeFirestoreOperation(async () => {
+          const custRef = doc(db, 'users', uid, 'customers', id);
+          try {
+            await updateDoc(custRef, { balance: roundedBalance, updatedAt: now });
+          } catch (err) {
+            if (isFirestoreNotFoundError(err)) {
+              await setDoc(
+                custRef,
+                sanitizeCustomerPayload(
+                  uid,
+                  {
+                    name: existingCust.name,
+                    phone: existingCust.phone,
+                    balance: roundedBalance,
+                    date: existingCust.date,
+                  },
+                  existingCust.serialNumber,
+                  existingCust.createdAt || now,
+                  now
+                ),
+                { merge: true }
+              );
+            } else {
+              throw err;
+            }
+          }
+          clearDirtyWrite(uid, 'customers', id);
+        }, `users/${uid}/customers/${id}`, OperationType.UPDATE)
+      );
+    }
+  }, [canUseCloud, registerPendingWrite, safeFirestoreOperation, uid]);
+
+  // Safe one-time auto-repair specifically for customer "م/ اسلام صلاح" (CUST-2621) whose
+  // verified pre-corruption statement has an opening balance of 0 (51,625 invoices - 42,000 payments = 9,625).
+  // Never touches any other customer, invoice, or inventory item.
+  useEffect(() => {
+    const REPAIR_KEY = 'doctor_tools_repaired_cust_2621_v1';
+    if (repairedCust2621Ref.current) return;
+    try {
+      if (localStorage.getItem(REPAIR_KEY) === 'done') {
+        repairedCust2621Ref.current = true;
+        return;
+      }
+    } catch {}
+
+    if (isRestoringRef.current || isSyncingRef.current) return;
+    if (canUseCloud && (!uid || syncedSessionKey !== syncSessionKey)) return;
+    if (customers.length === 0 || invoices.length === 0) return;
+
+    const normalizeArabicName = (val: string) =>
+      String(val || '')
+        .replace(/\s*\/\s*/g, '/')
+        .replace(/[أإآ]/g, 'ا')
+        .replace(/ة/g, 'ه')
+        .replace(/ى/g, 'ي')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .toLowerCase();
+
+    const targetCustomer = customers.find(c => {
+      const serial = String(c.serialNumber || '').trim().toUpperCase();
+      const phoneDigits = String(c.phone || '').replace(/\D/g, '');
+      const normName = normalizeArabicName(c.name || '');
+      return (
+        serial === 'CUST-2621' ||
+        phoneDigits.endsWith('1120093893') ||
+        normName === 'م/اسلام صلاح'
+      );
+    });
+
+    if (!targetCustomer) return;
+
+    const hisTxs = invoices.filter(inv => !inv.isQuote && inv.customerId === targetCustomer.id);
+    const totalDebits = roundMoney(hisTxs.reduce((acc, inv) => acc + safeNum(inv.total, 0), 0));
+    // Verify his complete invoice history (including SA-INV-1209 of 37,625) is loaded before updating
+    if (hisTxs.length < 2 || totalDebits < 37625) return;
+
+    const exactBalance = roundMoney(
+      hisTxs.reduce((acc, inv) => acc + (safeNum(inv.total, 0) - safeNum(inv.paid, 0)), 0)
+    );
+
+    repairedCust2621Ref.current = true;
+    try {
+      localStorage.setItem(REPAIR_KEY, 'done');
+    } catch {}
+
+    if (Math.abs(roundMoney(safeNum(targetCustomer.balance, 0)) - exactBalance) > 0.005) {
+      void reconcileCustomerBalance(targetCustomer.id, exactBalance);
+    }
+  }, [canUseCloud, customers, invoices, reconcileCustomerBalance, syncSessionKey, syncedSessionKey, uid]);
 
   const deleteCustomer = useCallback(async (id: string) => {
     const nextCusts = latestStateRef.current.customers.filter(c => c.id !== id);
@@ -2130,14 +2280,14 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     markDirtyWrite(uid, 'suppliers', id);
 
     if (canUseCloud && uid && isValidFirestoreId(id)) {
-      const pendingDep = pendingDocWritesRef.current.get(id);
-      safeFirestoreOperation(async () => {
-        if (pendingDep) await pendingDep;
-        await setDoc(doc(db, 'users', uid, 'suppliers', id), sanitizeSupplierPayload(uid, finalPayload, createdAt, now), { merge: true });
-        clearDirtyWrite(uid, 'suppliers', id);
-      }, `users/${uid}/suppliers/${id}`, OperationType.UPDATE);
+      await registerPendingWrite([id], () =>
+        safeFirestoreOperation(async () => {
+          await setDoc(doc(db, 'users', uid, 'suppliers', id), sanitizeSupplierPayload(uid, finalPayload, createdAt, now), { merge: true });
+          clearDirtyWrite(uid, 'suppliers', id);
+        }, `users/${uid}/suppliers/${id}`, OperationType.UPDATE)
+      );
     }
-  }, [canUseCloud, safeFirestoreOperation, uid]);
+  }, [canUseCloud, registerPendingWrite, safeFirestoreOperation, uid]);
 
   const deleteSupplier = useCallback(async (id: string) => {
     const nextSups = latestStateRef.current.suppliers.filter(s => s.id !== id);
@@ -2189,7 +2339,7 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     markDirtyWrite(uid, 'invoices', newId);
 
     const qtyUpdates = new Map<string, number>();
-    let targetCustomerUpdate: { id: string; balance: number } | null = null;
+    let targetCustomerUpdate: { id: string; balance: number; delta: number } | null = null;
 
     if (!isQuote) {
       const soldByItemId = new Map<string, number>();
@@ -2219,7 +2369,7 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
         const nextCusts = latestStateRef.current.customers.map(c => {
           if (c.id === invoice.customerId) {
             const nextBal = roundMoney(c.balance + remaining);
-            targetCustomerUpdate = { id: c.id, balance: nextBal };
+            targetCustomerUpdate = { id: c.id, balance: nextBal, delta: remaining };
             return { ...c, balance: nextBal, updatedAt: now };
           }
           return c;
@@ -2234,51 +2384,73 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     }
 
     if (canUseCloud && uid && newRef) {
-      const pendingDeps: Promise<void>[] = [];
-      if (targetCustomerUpdate && pendingDocWritesRef.current.has(targetCustomerUpdate.id)) {
-        pendingDeps.push(pendingDocWritesRef.current.get(targetCustomerUpdate.id)!);
-      }
-      for (const itemId of qtyUpdates.keys()) {
-        if (pendingDocWritesRef.current.has(itemId)) {
-          pendingDeps.push(pendingDocWritesRef.current.get(itemId)!);
-        }
-      }
+      const trackedIds = [
+        newId,
+        ...(targetCustomerUpdate ? [targetCustomerUpdate.id] : []),
+        ...Array.from(qtyUpdates.keys()),
+      ];
 
-      const writePromise = safeFirestoreOperation(async () => {
-        if (pendingDeps.length > 0) {
-          await Promise.all(pendingDeps);
-        }
-        const batch = writeBatch(db);
-        batch.set(newRef, sanitizeInvoicePayload(uid, newInv, invoiceNumber, now, now));
-        
-        if (!isQuote) {
-          qtyUpdates.forEach((newQty, itemId) => {
-            if (isValidFirestoreId(itemId)) {
-              batch.update(doc(db, 'users', uid, 'inventory', itemId), { quantity: newQty, updatedAt: now });
-            }
-          });
-
-          if (targetCustomerUpdate && isValidFirestoreId(targetCustomerUpdate.id)) {
-            batch.update(doc(db, 'users', uid, 'customers', targetCustomerUpdate.id), {
-              balance: targetCustomerUpdate.balance,
-              updatedAt: now
+      await registerPendingWrite(trackedIds, () =>
+        safeFirestoreOperation(async () => {
+          const invPayload = sanitizeInvoicePayload(uid, newInv, invoiceNumber, now, now);
+          const batch = writeBatch(db);
+          batch.set(newRef, invPayload);
+          
+          if (!isQuote) {
+            qtyUpdates.forEach((newQty, itemId) => {
+              if (isValidFirestoreId(itemId)) {
+                batch.update(doc(db, 'users', uid, 'inventory', itemId), { quantity: newQty, updatedAt: now });
+              }
             });
+
+            if (targetCustomerUpdate && isValidFirestoreId(targetCustomerUpdate.id)) {
+              batch.update(doc(db, 'users', uid, 'customers', targetCustomerUpdate.id), {
+                balance: increment(targetCustomerUpdate.delta),
+                updatedAt: now
+              });
+            }
           }
-        }
-        
-        await batch.commit();
-        clearDirtyWrite(uid, 'invoices', newId);
-        qtyUpdates.forEach((_q, itemId) => clearDirtyWrite(uid, 'inventory', itemId));
-        if (targetCustomerUpdate) clearDirtyWrite(uid, 'customers', targetCustomerUpdate.id);
-      }, `users/${uid}/invoices/${newId}`, OperationType.CREATE);
-      pendingDocWritesRef.current.set(newId, writePromise);
-      writePromise.finally(() => {
-        if (pendingDocWritesRef.current.get(newId) === writePromise) {
-          pendingDocWritesRef.current.delete(newId);
-        }
-      });
+          
+          try {
+            await batch.commit();
+          } catch (err) {
+            if (!isFirestoreNotFoundError(err)) throw err;
+            // Fallback if any inventory or customer doc was missing remotely so invoice & customer balance never roll back
+            await setDoc(newRef, invPayload);
+            if (!isQuote) {
+              if (targetCustomerUpdate && isValidFirestoreId(targetCustomerUpdate.id)) {
+                const custRef = doc(db, 'users', uid, 'customers', targetCustomerUpdate.id);
+                try {
+                  await updateDoc(custRef, { balance: increment(targetCustomerUpdate.delta), updatedAt: now });
+                } catch (custErr) {
+                  if (isFirestoreNotFoundError(custErr)) {
+                    const localCust = latestStateRef.current.customers.find(c => c.id === targetCustomerUpdate!.id);
+                    if (localCust) {
+                      await setDoc(custRef, sanitizeCustomerPayload(uid, localCust, localCust.serialNumber, localCust.createdAt || now, now), { merge: true });
+                    }
+                  } else {
+                    throw custErr;
+                  }
+                }
+              }
+              for (const [itemId, newQty] of qtyUpdates.entries()) {
+                if (isValidFirestoreId(itemId)) {
+                  try {
+                    await updateDoc(doc(db, 'users', uid, 'inventory', itemId), { quantity: newQty, updatedAt: now });
+                  } catch (itemErr) {
+                    if (!isFirestoreNotFoundError(itemErr)) throw itemErr;
+                  }
+                }
+              }
+            }
+          }
+          clearDirtyWrite(uid, 'invoices', newId);
+          qtyUpdates.forEach((_q, itemId) => clearDirtyWrite(uid, 'inventory', itemId));
+          if (targetCustomerUpdate) clearDirtyWrite(uid, 'customers', targetCustomerUpdate.id);
+        }, `users/${uid}/invoices/${newId}`, OperationType.CREATE)
+      );
     }
-  }, [canUseCloud, safeFirestoreOperation, uid]);
+  }, [canUseCloud, registerPendingWrite, safeFirestoreOperation, uid]);
 
   const updateInvoice = useCallback(async (id: string, invoice: Omit<Invoice, 'id' | 'invoiceNumber'>) => {
     const existingInvoice = latestStateRef.current.invoices.find(inv => inv.id === id);
@@ -2369,13 +2541,13 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
       custDeltaById.set(normalizedCustomerId, roundMoney((custDeltaById.get(normalizedCustomerId) || 0) + newRemaining));
     }
 
-    const custBalanceUpdates = new Map<string, number>();
+    const custBalanceUpdates = new Map<string, { balance: number; delta: number }>();
     if (custDeltaById.size > 0) {
       const nextCusts = latestStateRef.current.customers.map(c => {
         const delta = custDeltaById.get(c.id);
         if (delta && delta !== 0) {
           const nextBal = roundMoney(c.balance + delta);
-          custBalanceUpdates.set(c.id, nextBal);
+          custBalanceUpdates.set(c.id, { balance: nextBal, delta });
           return { ...c, balance: nextBal, updatedAt: now };
         }
         return c;
@@ -2389,52 +2561,71 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     }
 
     if (canUseCloud && uid && isValidFirestoreId(id)) {
-      const pendingDeps: Promise<void>[] = [];
-      if (pendingDocWritesRef.current.has(id)) {
-        pendingDeps.push(pendingDocWritesRef.current.get(id)!);
-      }
-      for (const custId of custBalanceUpdates.keys()) {
-        if (pendingDocWritesRef.current.has(custId)) {
-          pendingDeps.push(pendingDocWritesRef.current.get(custId)!);
-        }
-      }
-      for (const itemId of qtyUpdates.keys()) {
-        if (pendingDocWritesRef.current.has(itemId)) {
-          pendingDeps.push(pendingDocWritesRef.current.get(itemId)!);
-        }
-      }
+      const trackedIds = [
+        id,
+        ...Array.from(custBalanceUpdates.keys()),
+        ...Array.from(qtyUpdates.keys()),
+      ];
 
-      safeFirestoreOperation(async () => {
-        if (pendingDeps.length > 0) {
-          await Promise.all(pendingDeps);
-        }
-        const batch = writeBatch(db);
-        const createdAt = existingInvoice.createdAt || now;
-        batch.set(
-          doc(db, 'users', uid, 'invoices', id),
-          sanitizeInvoicePayload(uid, updatedInvPayload, nextInvoiceNumber, createdAt, now),
-          { merge: true }
-        );
+      await registerPendingWrite(trackedIds, () =>
+        safeFirestoreOperation(async () => {
+          const createdAt = existingInvoice.createdAt || now;
+          const invRef = doc(db, 'users', uid, 'invoices', id);
+          const invPayload = sanitizeInvoicePayload(uid, updatedInvPayload, nextInvoiceNumber, createdAt, now);
+          const batch = writeBatch(db);
+          batch.set(invRef, invPayload, { merge: true });
 
-        qtyUpdates.forEach((newQty, itemId) => {
-          if (isValidFirestoreId(itemId)) {
-            batch.update(doc(db, 'users', uid, 'inventory', itemId), { quantity: newQty, updatedAt: now });
+          qtyUpdates.forEach((newQty, itemId) => {
+            if (isValidFirestoreId(itemId)) {
+              batch.update(doc(db, 'users', uid, 'inventory', itemId), { quantity: newQty, updatedAt: now });
+            }
+          });
+
+          custBalanceUpdates.forEach((upd, custId) => {
+            if (isValidFirestoreId(custId)) {
+              batch.update(doc(db, 'users', uid, 'customers', custId), { balance: increment(upd.delta), updatedAt: now });
+            }
+          });
+
+          try {
+            await batch.commit();
+          } catch (err) {
+            if (!isFirestoreNotFoundError(err)) throw err;
+            await setDoc(invRef, invPayload, { merge: true });
+            for (const [custId, upd] of custBalanceUpdates.entries()) {
+              if (isValidFirestoreId(custId)) {
+                const custRef = doc(db, 'users', uid, 'customers', custId);
+                try {
+                  await updateDoc(custRef, { balance: increment(upd.delta), updatedAt: now });
+                } catch (custErr) {
+                  if (isFirestoreNotFoundError(custErr)) {
+                    const localCust = latestStateRef.current.customers.find(c => c.id === custId);
+                    if (localCust) {
+                      await setDoc(custRef, sanitizeCustomerPayload(uid, localCust, localCust.serialNumber, localCust.createdAt || now, now), { merge: true });
+                    }
+                  } else {
+                    throw custErr;
+                  }
+                }
+              }
+            }
+            for (const [itemId, newQty] of qtyUpdates.entries()) {
+              if (isValidFirestoreId(itemId)) {
+                try {
+                  await updateDoc(doc(db, 'users', uid, 'inventory', itemId), { quantity: newQty, updatedAt: now });
+                } catch (itemErr) {
+                  if (!isFirestoreNotFoundError(itemErr)) throw itemErr;
+                }
+              }
+            }
           }
-        });
-
-        custBalanceUpdates.forEach((nextBal, custId) => {
-          if (isValidFirestoreId(custId)) {
-            batch.update(doc(db, 'users', uid, 'customers', custId), { balance: nextBal, updatedAt: now });
-          }
-        });
-
-        await batch.commit();
-        clearDirtyWrite(uid, 'invoices', id);
-        qtyUpdates.forEach((_q, itemId) => clearDirtyWrite(uid, 'inventory', itemId));
-        custBalanceUpdates.forEach((_b, custId) => clearDirtyWrite(uid, 'customers', custId));
-      }, `users/${uid}/invoices/${id}`, OperationType.UPDATE);
+          clearDirtyWrite(uid, 'invoices', id);
+          qtyUpdates.forEach((_q, itemId) => clearDirtyWrite(uid, 'inventory', itemId));
+          custBalanceUpdates.forEach((_b, custId) => clearDirtyWrite(uid, 'customers', custId));
+        }, `users/${uid}/invoices/${id}`, OperationType.UPDATE)
+      );
     }
-  }, [canUseCloud, safeFirestoreOperation, uid]);
+  }, [canUseCloud, registerPendingWrite, safeFirestoreOperation, uid]);
 
   const deleteInvoice = useCallback(async (id: string) => {
     const invToDelete = latestStateRef.current.invoices.find(inv => inv.id === id);
@@ -2449,7 +2640,7 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     clearDirtyWrite(uid, 'invoices', id);
 
     const qtyUpdates = new Map<string, number>();
-    let targetCustomerUpdate: { id: string; balance: number } | null = null;
+    let targetCustomerUpdate: { id: string; balance: number; delta: number } | null = null;
 
     if (!invToDelete.isQuote) {
       const soldByItemId = new Map<string, number>();
@@ -2476,10 +2667,11 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
 
       const remaining = roundMoney(safeNum(invToDelete.total, 0) - safeNum(invToDelete.paid, 0));
       if (remaining !== 0 && invToDelete.customerId) {
+        const delta = roundMoney(-remaining);
         const nextCusts = latestStateRef.current.customers.map(c => {
           if (c.id === invToDelete.customerId) {
-            const nextBal = roundMoney(c.balance - remaining);
-            targetCustomerUpdate = { id: c.id, balance: nextBal };
+            const nextBal = roundMoney(c.balance + delta);
+            targetCustomerUpdate = { id: c.id, balance: nextBal, delta };
             return { ...c, balance: nextBal, updatedAt: now };
           }
           return c;
@@ -2494,34 +2686,65 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     }
 
     if (canUseCloud && uid && isValidFirestoreId(id)) {
-      const pendingDep = pendingDocWritesRef.current.get(id);
-      await safeFirestoreOperation(async () => {
-        if (pendingDep) await pendingDep;
-        const batch = writeBatch(db);
-        batch.delete(doc(db, 'users', uid, 'invoices', id));
+      const trackedIds = [
+        id,
+        ...(targetCustomerUpdate ? [targetCustomerUpdate.id] : []),
+        ...Array.from(qtyUpdates.keys()),
+      ];
 
-        if (!invToDelete.isQuote) {
-          qtyUpdates.forEach((newQty, itemId) => {
-            if (isValidFirestoreId(itemId)) {
-              batch.update(doc(db, 'users', uid, 'inventory', itemId), { quantity: newQty, updatedAt: now });
-            }
-          });
+      await registerPendingWrite(trackedIds, () =>
+        safeFirestoreOperation(async () => {
+          const invRef = doc(db, 'users', uid, 'invoices', id);
+          const batch = writeBatch(db);
+          batch.delete(invRef);
 
-          if (targetCustomerUpdate && isValidFirestoreId(targetCustomerUpdate.id)) {
-            batch.update(doc(db, 'users', uid, 'customers', targetCustomerUpdate.id), {
-              balance: targetCustomerUpdate.balance,
-              updatedAt: now
+          if (!invToDelete.isQuote) {
+            qtyUpdates.forEach((newQty, itemId) => {
+              if (isValidFirestoreId(itemId)) {
+                batch.update(doc(db, 'users', uid, 'inventory', itemId), { quantity: newQty, updatedAt: now });
+              }
             });
-          }
-        }
 
-        await batch.commit();
-        clearPendingDelete(uid, 'invoices', id);
-        qtyUpdates.forEach((_q, itemId) => clearDirtyWrite(uid, 'inventory', itemId));
-        if (targetCustomerUpdate) clearDirtyWrite(uid, 'customers', targetCustomerUpdate.id);
-      }, `users/${uid}/invoices/${id}`, OperationType.DELETE);
+            if (targetCustomerUpdate && isValidFirestoreId(targetCustomerUpdate.id)) {
+              batch.update(doc(db, 'users', uid, 'customers', targetCustomerUpdate.id), {
+                balance: increment(targetCustomerUpdate.delta),
+                updatedAt: now
+              });
+            }
+          }
+
+          try {
+            await batch.commit();
+          } catch (err) {
+            if (!isFirestoreNotFoundError(err)) throw err;
+            await deleteDoc(invRef);
+            if (!invToDelete.isQuote) {
+              if (targetCustomerUpdate && isValidFirestoreId(targetCustomerUpdate.id)) {
+                const custRef = doc(db, 'users', uid, 'customers', targetCustomerUpdate.id);
+                try {
+                  await updateDoc(custRef, { balance: increment(targetCustomerUpdate.delta), updatedAt: now });
+                } catch (custErr) {
+                  if (!isFirestoreNotFoundError(custErr)) throw custErr;
+                }
+              }
+              for (const [itemId, newQty] of qtyUpdates.entries()) {
+                if (isValidFirestoreId(itemId)) {
+                  try {
+                    await updateDoc(doc(db, 'users', uid, 'inventory', itemId), { quantity: newQty, updatedAt: now });
+                  } catch (itemErr) {
+                    if (!isFirestoreNotFoundError(itemErr)) throw itemErr;
+                  }
+                }
+              }
+            }
+          }
+          clearPendingDelete(uid, 'invoices', id);
+          qtyUpdates.forEach((_q, itemId) => clearDirtyWrite(uid, 'inventory', itemId));
+          if (targetCustomerUpdate) clearDirtyWrite(uid, 'customers', targetCustomerUpdate.id);
+        }, `users/${uid}/invoices/${id}`, OperationType.DELETE)
+      );
     }
-  }, [canUseCloud, safeFirestoreOperation, uid]);
+  }, [canUseCloud, registerPendingWrite, safeFirestoreOperation, uid]);
 
   const createPurchase = useCallback(async (purchase: Omit<PurchaseOrder, 'id'>) => {
     const now = Date.now();
@@ -2575,12 +2798,12 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     }
 
     const remaining = roundMoney(normalizedTotal - normalizedPaid);
-    let targetSupplierUpdate: { id: string; balance: number } | null = null;
+    let targetSupplierUpdate: { id: string; balance: number; delta: number } | null = null;
     if (remaining !== 0 && purchase.supplierId) {
       const nextSups = latestStateRef.current.suppliers.map(s => {
         if (s.id === purchase.supplierId) {
           const nextBal = roundMoney(s.balance + remaining);
-          targetSupplierUpdate = { id: s.id, balance: nextBal };
+          targetSupplierUpdate = { id: s.id, balance: nextBal, delta: remaining };
           return { ...s, balance: nextBal, updatedAt: now };
         }
         return s;
@@ -2594,47 +2817,76 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     }
 
     if (canUseCloud && uid && newRef) {
-      const pendingDeps: Promise<void>[] = [];
-      for (const itemId of invUpdates.keys()) {
-        if (pendingDocWritesRef.current.has(itemId)) {
-          pendingDeps.push(pendingDocWritesRef.current.get(itemId)!);
-        }
-      }
-      if (targetSupplierUpdate && pendingDocWritesRef.current.has(targetSupplierUpdate.id)) {
-        pendingDeps.push(pendingDocWritesRef.current.get(targetSupplierUpdate.id)!);
-      }
+      const trackedIds = [
+        newId,
+        ...(targetSupplierUpdate ? [targetSupplierUpdate.id] : []),
+        ...Array.from(invUpdates.keys()),
+      ];
 
-      safeFirestoreOperation(async () => {
-        if (pendingDeps.length > 0) {
-          await Promise.all(pendingDeps);
-        }
-        const batch = writeBatch(db);
-        batch.set(newRef, sanitizePurchasePayload(uid, newPur, now, now));
-        
-        invUpdates.forEach((upd, itemId) => {
-          if (isValidFirestoreId(itemId)) {
-            batch.update(doc(db, 'users', uid, 'inventory', itemId), {
-              quantity: upd.quantity,
-              purchasePrice: upd.purchasePrice,
+      await registerPendingWrite(trackedIds, () =>
+        safeFirestoreOperation(async () => {
+          const purPayload = sanitizePurchasePayload(uid, newPur, now, now);
+          const batch = writeBatch(db);
+          batch.set(newRef, purPayload);
+          
+          invUpdates.forEach((upd, itemId) => {
+            if (isValidFirestoreId(itemId)) {
+              batch.update(doc(db, 'users', uid, 'inventory', itemId), {
+                quantity: upd.quantity,
+                purchasePrice: upd.purchasePrice,
+                updatedAt: now
+              });
+            }
+          });
+
+          if (targetSupplierUpdate && isValidFirestoreId(targetSupplierUpdate.id)) {
+            batch.update(doc(db, 'users', uid, 'suppliers', targetSupplierUpdate.id), {
+              balance: increment(targetSupplierUpdate.delta),
               updatedAt: now
             });
           }
-        });
-
-        if (targetSupplierUpdate && isValidFirestoreId(targetSupplierUpdate.id)) {
-          batch.update(doc(db, 'users', uid, 'suppliers', targetSupplierUpdate.id), {
-            balance: targetSupplierUpdate.balance,
-            updatedAt: now
-          });
-        }
-        
-        await batch.commit();
-        clearDirtyWrite(uid, 'purchases', newId);
-        invUpdates.forEach((_u, itemId) => clearDirtyWrite(uid, 'inventory', itemId));
-        if (targetSupplierUpdate) clearDirtyWrite(uid, 'suppliers', targetSupplierUpdate.id);
-      }, `users/${uid}/purchases/${newId}`, OperationType.CREATE);
+          
+          try {
+            await batch.commit();
+          } catch (err) {
+            if (!isFirestoreNotFoundError(err)) throw err;
+            await setDoc(newRef, purPayload);
+            if (targetSupplierUpdate && isValidFirestoreId(targetSupplierUpdate.id)) {
+              const supRef = doc(db, 'users', uid, 'suppliers', targetSupplierUpdate.id);
+              try {
+                await updateDoc(supRef, { balance: increment(targetSupplierUpdate.delta), updatedAt: now });
+              } catch (supErr) {
+                if (isFirestoreNotFoundError(supErr)) {
+                  const localSup = latestStateRef.current.suppliers.find(s => s.id === targetSupplierUpdate!.id);
+                  if (localSup) {
+                    await setDoc(supRef, sanitizeSupplierPayload(uid, localSup, localSup.createdAt || now, now), { merge: true });
+                  }
+                } else {
+                  throw supErr;
+                }
+              }
+            }
+            for (const [itemId, upd] of invUpdates.entries()) {
+              if (isValidFirestoreId(itemId)) {
+                try {
+                  await updateDoc(doc(db, 'users', uid, 'inventory', itemId), {
+                    quantity: upd.quantity,
+                    purchasePrice: upd.purchasePrice,
+                    updatedAt: now
+                  });
+                } catch (itemErr) {
+                  if (!isFirestoreNotFoundError(itemErr)) throw itemErr;
+                }
+              }
+            }
+          }
+          clearDirtyWrite(uid, 'purchases', newId);
+          invUpdates.forEach((_u, itemId) => clearDirtyWrite(uid, 'inventory', itemId));
+          if (targetSupplierUpdate) clearDirtyWrite(uid, 'suppliers', targetSupplierUpdate.id);
+        }, `users/${uid}/purchases/${newId}`, OperationType.CREATE)
+      );
     }
-  }, [canUseCloud, safeFirestoreOperation, uid]);
+  }, [canUseCloud, registerPendingWrite, safeFirestoreOperation, uid]);
 
   const recordCustomerPayment = useCallback(async (customerId: string, amount: number, customDate?: string) => {
     const cleanAmount = roundMoney(safeNum(amount, 0));
@@ -2666,11 +2918,12 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     clearPendingDelete(uid, 'invoices', newId);
     markDirtyWrite(uid, 'invoices', newId);
 
-    let targetCustomerUpdate: { id: string; balance: number } | null = null;
+    const delta = roundMoney(-cleanAmount);
+    let targetCustomerUpdate: { id: string; balance: number; delta: number } | null = null;
     const nextCusts = latestStateRef.current.customers.map(c => {
       if (c.id === customerId) {
-        const nextBal = roundMoney(c.balance - cleanAmount);
-        targetCustomerUpdate = { id: c.id, balance: nextBal };
+        const nextBal = roundMoney(c.balance + delta);
+        targetCustomerUpdate = { id: c.id, balance: nextBal, delta };
         return { ...c, balance: nextBal, updatedAt: now };
       }
       return c;
@@ -2683,35 +2936,49 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     }
 
     if (canUseCloud && uid && newRef) {
-      const pendingDep = pendingDocWritesRef.current.get(customerId);
-      const writePromise = safeFirestoreOperation(async () => {
-        if (pendingDep) {
-          await pendingDep;
-        }
-        const batch = writeBatch(db);
-        batch.set(newRef, sanitizeInvoicePayload(uid, newPayInv, invoiceNumber, now, now));
+      const trackedIds = [newId, ...(targetCustomerUpdate ? [targetCustomerUpdate.id] : [])];
+      await registerPendingWrite(trackedIds, () =>
+        safeFirestoreOperation(async () => {
+          const payPayload = sanitizeInvoicePayload(uid, newPayInv, invoiceNumber, now, now);
+          const batch = writeBatch(db);
+          batch.set(newRef, payPayload);
 
-        if (targetCustomerUpdate && isValidFirestoreId(targetCustomerUpdate.id)) {
-          batch.update(doc(db, 'users', uid, 'customers', targetCustomerUpdate.id), {
-            balance: targetCustomerUpdate.balance,
-            updatedAt: now
-          });
-        }
+          if (targetCustomerUpdate && isValidFirestoreId(targetCustomerUpdate.id)) {
+            batch.update(doc(db, 'users', uid, 'customers', targetCustomerUpdate.id), {
+              balance: increment(targetCustomerUpdate.delta),
+              updatedAt: now
+            });
+          }
 
-        await batch.commit();
-        clearDirtyWrite(uid, 'invoices', newId);
-        if (targetCustomerUpdate) clearDirtyWrite(uid, 'customers', targetCustomerUpdate.id);
-      }, `users/${uid}/invoices/${newId}`, OperationType.CREATE);
-      pendingDocWritesRef.current.set(newId, writePromise);
-      writePromise.finally(() => {
-        if (pendingDocWritesRef.current.get(newId) === writePromise) {
-          pendingDocWritesRef.current.delete(newId);
-        }
-      });
+          try {
+            await batch.commit();
+          } catch (err) {
+            if (!isFirestoreNotFoundError(err)) throw err;
+            await setDoc(newRef, payPayload);
+            if (targetCustomerUpdate && isValidFirestoreId(targetCustomerUpdate.id)) {
+              const custRef = doc(db, 'users', uid, 'customers', targetCustomerUpdate.id);
+              try {
+                await updateDoc(custRef, { balance: increment(targetCustomerUpdate.delta), updatedAt: now });
+              } catch (custErr) {
+                if (isFirestoreNotFoundError(custErr)) {
+                  const localCust = latestStateRef.current.customers.find(c => c.id === targetCustomerUpdate!.id);
+                  if (localCust) {
+                    await setDoc(custRef, sanitizeCustomerPayload(uid, localCust, localCust.serialNumber, localCust.createdAt || now, now), { merge: true });
+                  }
+                } else {
+                  throw custErr;
+                }
+              }
+            }
+          }
+          clearDirtyWrite(uid, 'invoices', newId);
+          if (targetCustomerUpdate) clearDirtyWrite(uid, 'customers', targetCustomerUpdate.id);
+        }, `users/${uid}/invoices/${newId}`, OperationType.CREATE)
+      );
     }
 
     return newId;
-  }, [canUseCloud, safeFirestoreOperation, uid]);
+  }, [canUseCloud, registerPendingWrite, safeFirestoreOperation, uid]);
 
   const recordSupplierPayment = useCallback(async (supplierId: string, amount: number, customDate?: string) => {
     const cleanAmount = roundMoney(safeNum(amount, 0));
@@ -2740,11 +3007,12 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     clearPendingDelete(uid, 'purchases', newId);
     markDirtyWrite(uid, 'purchases', newId);
 
-    let targetSupplierUpdate: { id: string; balance: number } | null = null;
+    const delta = roundMoney(-cleanAmount);
+    let targetSupplierUpdate: { id: string; balance: number; delta: number } | null = null;
     const nextSups = latestStateRef.current.suppliers.map(s => {
       if (s.id === supplierId) {
-        const nextBal = roundMoney(s.balance - cleanAmount);
-        targetSupplierUpdate = { id: s.id, balance: nextBal };
+        const nextBal = roundMoney(s.balance + delta);
+        targetSupplierUpdate = { id: s.id, balance: nextBal, delta };
         return { ...s, balance: nextBal, updatedAt: now };
       }
       return s;
@@ -2757,27 +3025,47 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     }
 
     if (canUseCloud && uid && newRef) {
-      const pendingDep = pendingDocWritesRef.current.get(supplierId);
-      safeFirestoreOperation(async () => {
-        if (pendingDep) {
-          await pendingDep;
-        }
-        const batch = writeBatch(db);
-        batch.set(newRef, sanitizePurchasePayload(uid, newPayPur, now, now));
+      const trackedIds = [newId, ...(targetSupplierUpdate ? [targetSupplierUpdate.id] : [])];
+      await registerPendingWrite(trackedIds, () =>
+        safeFirestoreOperation(async () => {
+          const payPayload = sanitizePurchasePayload(uid, newPayPur, now, now);
+          const batch = writeBatch(db);
+          batch.set(newRef, payPayload);
 
-        if (targetSupplierUpdate && isValidFirestoreId(targetSupplierUpdate.id)) {
-          batch.update(doc(db, 'users', uid, 'suppliers', targetSupplierUpdate.id), {
-            balance: targetSupplierUpdate.balance,
-            updatedAt: now
-          });
-        }
+          if (targetSupplierUpdate && isValidFirestoreId(targetSupplierUpdate.id)) {
+            batch.update(doc(db, 'users', uid, 'suppliers', targetSupplierUpdate.id), {
+              balance: increment(targetSupplierUpdate.delta),
+              updatedAt: now
+            });
+          }
 
-        await batch.commit();
-        clearDirtyWrite(uid, 'purchases', newId);
-        if (targetSupplierUpdate) clearDirtyWrite(uid, 'suppliers', targetSupplierUpdate.id);
-      }, `users/${uid}/purchases/${newId}`, OperationType.CREATE);
+          try {
+            await batch.commit();
+          } catch (err) {
+            if (!isFirestoreNotFoundError(err)) throw err;
+            await setDoc(newRef, payPayload);
+            if (targetSupplierUpdate && isValidFirestoreId(targetSupplierUpdate.id)) {
+              const supRef = doc(db, 'users', uid, 'suppliers', targetSupplierUpdate.id);
+              try {
+                await updateDoc(supRef, { balance: increment(targetSupplierUpdate.delta), updatedAt: now });
+              } catch (supErr) {
+                if (isFirestoreNotFoundError(supErr)) {
+                  const localSup = latestStateRef.current.suppliers.find(s => s.id === targetSupplierUpdate!.id);
+                  if (localSup) {
+                    await setDoc(supRef, sanitizeSupplierPayload(uid, localSup, localSup.createdAt || now, now), { merge: true });
+                  }
+                } else {
+                  throw supErr;
+                }
+              }
+            }
+          }
+          clearDirtyWrite(uid, 'purchases', newId);
+          if (targetSupplierUpdate) clearDirtyWrite(uid, 'suppliers', targetSupplierUpdate.id);
+        }, `users/${uid}/purchases/${newId}`, OperationType.CREATE)
+      );
     }
-  }, [canUseCloud, safeFirestoreOperation, uid]);
+  }, [canUseCloud, registerPendingWrite, safeFirestoreOperation, uid]);
 
   const markAllNotificationsRead = useCallback(async () => {
     const now = Date.now();
@@ -3454,6 +3742,7 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     removeCategory,
     addCustomer,
     updateCustomer,
+    reconcileCustomerBalance,
     deleteCustomer,
     addSupplier,
     updateSupplier,
@@ -3499,6 +3788,7 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     removeCategory,
     addCustomer,
     updateCustomer,
+    reconcileCustomerBalance,
     deleteCustomer,
     addSupplier,
     updateSupplier,

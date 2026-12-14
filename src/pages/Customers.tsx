@@ -94,7 +94,7 @@ export default function Customers() {
     setNewCustomer({
       name: customer.name,
       phone: customer.phone,
-      balance: customer.balance === 0 ? '' : customer.balance,
+      balance: customer.balance,
       date: toDateTimeLocalValue(customer.date || customer.createdAt)
     });
     setIsAddModalOpen(true);
@@ -206,7 +206,7 @@ export default function Customers() {
     });
 
     const netChange = roundMoney(
-      transactions.reduce((acc, inv) => acc + ((inv.total || 0) - (inv.paid || 0)), 0)
+      transactions.reduce((acc, inv) => acc + ((Number(inv.total) || 0) - (Number(inv.paid) || 0)), 0)
     );
     const initialBalance = roundMoney((selectedCustomer.balance || 0) - netChange);
 
@@ -226,9 +226,9 @@ export default function Customers() {
     }
 
     transactions.forEach(inv => {
-      const isPayment = inv.items.length === 0;
-      const debit = roundMoney(inv.total || 0);
-      const credit = roundMoney(inv.paid || 0);
+      const isPayment = inv.items.length === 0 && (Number(inv.total) || 0) === 0;
+      const debit = roundMoney(Number(inv.total) || 0);
+      const credit = roundMoney(Number(inv.paid) || 0);
       
       currentBalance = roundMoney(currentBalance + (debit - credit));
 
@@ -913,7 +913,9 @@ export default function Customers() {
                 <input type="tel" value={newCustomer.phone} onChange={e => setNewCustomer({...newCustomer, phone: e.target.value})} className="w-full border border-[#D4E1F5] dark:border-[#2E284A] bg-white dark:bg-[#181429] text-[#0A041A] dark:text-[#F4F7FF] rounded-xl px-3.5 py-2.5 text-sm focus:ring-2 focus:ring-[#5496FA]/25 focus:border-[#5496FA] focus:outline-none tabular-nums" dir="ltr" />
               </div>
               <div className="space-y-1.5">
-                <label className="text-xs font-bold text-[#47516B] dark:text-[#A1ABCA]">الرصيد الإفتتاحي (ج.م)</label>
+                <label className="text-xs font-bold text-[#47516B] dark:text-[#A1ABCA]">
+                  {editingCustomer ? 'الرصيد المالي الحالي (ج.م)' : 'الرصيد الافتتاحي (ج.م)'}
+                </label>
                 <input 
                   type="number" 
                   step="any"
